@@ -927,6 +927,32 @@
   const contactMat = new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false, opacity: 0.55 });
   const contactGeo = new THREE.PlaneGeometry(1, 1);
 
+  function makeSignTexture(text) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    const g = canvas.getContext('2d');
+    g.clearRect(0, 0, 512, 128);
+    g.fillStyle = 'rgba(16,22,28,0.94)';
+    g.beginPath();
+    g.moveTo(18, 8); g.lineTo(494, 8); g.quadraticCurveTo(504, 8, 504, 18);
+    g.lineTo(504, 110); g.quadraticCurveTo(504, 120, 494, 120); g.lineTo(18, 120);
+    g.quadraticCurveTo(8, 120, 8, 110); g.lineTo(8, 18); g.quadraticCurveTo(8, 8, 18, 8);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = 'rgba(255,207,135,0.75)';
+    g.lineWidth = 3;
+    g.stroke();
+    g.fillStyle = '#ffe2ae';
+    g.font = 'bold 52px "Noto Sans CJK SC", "PingFang SC", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, 256, 66);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+  const SIGN_TEXT = { 'B-11': '山谷里 · 商业街', 'B-06': '市民服务中心' };
   const buildings = [];
   const signMat = new THREE.MeshBasicMaterial({ color: '#ffcf87' });
   const detailEntrances = [];
@@ -981,10 +1007,15 @@
     group.add(podium);
 
     if (building.type === 'Retail' || building.type === 'Civic') {
-      const sign = new THREE.Mesh(unitBox, signMat);
-      sign.scale.set(building.sx * 0.55, 1.1, 0.35);
-      sign.position.set(0, 5.4, building.sy / 2 + 0.45);
-      group.add(sign);
+      const label = SIGN_TEXT[building.id];
+      if (label) {
+        const sign = new THREE.Mesh(
+          new THREE.PlaneGeometry(building.sx * 0.56, 1.2),
+          new THREE.MeshBasicMaterial({ map: makeSignTexture(label), transparent: true, depthWrite: false })
+        );
+        sign.position.set(0, 5.5, building.sy / 2 + 0.5);
+        group.add(sign);
+      }
     }
 
     const trimMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.72), roughness: 0.9 });
@@ -1125,6 +1156,63 @@
     mesh.castShadow = true;
     scene.add(mesh);
   }
+
+  // 窗框几何：只给近处可见的塔楼/研发/市政/展示楼，远处整体隐藏（LOD）
+  const frameShape = new THREE.Shape();
+  frameShape.moveTo(-0.5, -0.5);
+  frameShape.lineTo(0.5, -0.5);
+  frameShape.lineTo(0.5, 0.5);
+  frameShape.lineTo(-0.5, 0.5);
+  frameShape.closePath();
+  const frameHole = new THREE.Path();
+  frameHole.moveTo(-0.38, -0.38);
+  frameHole.lineTo(0.38, -0.38);
+  frameHole.lineTo(0.38, 0.38);
+  frameHole.lineTo(-0.38, 0.38);
+  frameHole.closePath();
+  frameShape.holes.push(frameHole);
+  const frameGeo = new THREE.ExtrudeGeometry(frameShape, { depth: 0.14, bevelEnabled: false });
+  frameGeo.translate(0, 0, 0.02);
+  const frameList = [];
+  const FACE_DEFS = [
+    [0, 0, 1, 0],
+    [0, 0, -1, Math.PI],
+    [1, 0, 0, Math.PI / 2],
+    [-1, 0, 0, -Math.PI / 2],
+  ];
+  CITY.buildings.forEach((b) => {
+    if (!['Tower', 'Office', 'Civic', 'Exhibition'].includes(b.type)) return;
+    const cols = Math.max(2, Math.round(4 * clamp(b.sx / 14, 0.45, 2.6)));
+    const rows = Math.max(2, Math.round(8 * clamp(b.h / 28, 0.45, 2.6)));
+    const cw = b.sx / cols;
+    const rh = b.h / rows;
+    for (let j = 0; j < rows; j++) {
+      const ly = (j + 0.5) * rh;
+      for (let i = 0; i < cols; i++) {
+        const along = -b.sx / 2 + (i + 0.5) * cw;
+        FACE_DEFS.forEach((face) => {
+          const nx = face[0], nz = face[2];
+          const lx = nx === 0 ? along : nx * (b.sx / 2 + 0.04);
+          const lz = nx === 0 ? nz * (b.sy / 2 + 0.04) : -b.sy / 2 + (i + 0.5) * (b.sy / cols);
+          frameList.push({ b: b, lx: lx, ly: ly, lz: lz, extra: face[3], w: cw * 0.72, h: rh * 0.6 });
+        });
+      }
+    }
+  });
+  const facadeFrameMat = new THREE.MeshStandardMaterial({ color: '#7f878e', roughness: 0.65, metalness: 0.18 });
+  const facadeFrames = new THREE.InstancedMesh(frameGeo, facadeFrameMat, frameList.length);
+  const frameDummy = new THREE.Object3D();
+  frameList.forEach((f, i) => {
+    const yaw = f.b.yaw * DEG;
+    const c = Math.cos(yaw), sn = Math.sin(yaw);
+    frameDummy.position.set(f.b.x + f.lx * c + f.lz * sn, f.b.baseEL + f.ly, -f.b.y - f.lx * sn + f.lz * c);
+    frameDummy.rotation.set(0, yaw + f.extra, 0);
+    frameDummy.scale.set(f.w, f.h, 1);
+    frameDummy.updateMatrix();
+    facadeFrames.setMatrixAt(i, frameDummy.matrix);
+  });
+  facadeFrames.castShadow = true;
+  scene.add(facadeFrames);
 
   // ---------------------------------------------------------------- 填充体块
   // 只补城市肌理：不可交互、不可拾取，避开命名建筑与道路。
@@ -3028,6 +3116,8 @@
     }
 
     treeSway.value += dt;
+    if (facadeFrames) facadeFrames.visible = activeCam.position.distanceTo(new THREE.Vector3(-1500, 0, -560)) < 2200;
+
 
     fillerMatLow.emissiveIntensity = envCur.windows * 1.15;
     fillerMatTall.emissiveIntensity = envCur.windows * 1.15;
