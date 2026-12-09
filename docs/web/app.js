@@ -499,6 +499,40 @@
     return h;
   }
 
+  function makeGroundDetailTexture() {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#dfe0d2';
+    g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 9000; i++) {
+      const x = Math.random() * 256, y = Math.random() * 256;
+      const v = 150 + Math.floor(Math.random() * 92);
+      g.fillStyle = 'rgba(' + v + ',' + (v + 4) + ',' + (v - 14) + ',' + (0.12 + Math.random() * 0.3).toFixed(2) + ')';
+      g.beginPath();
+      g.arc(x, y, 0.5 + Math.random() * 2.2, 0, Math.PI * 2);
+      g.fill();
+    }
+    for (let i = 0; i < 60; i++) {
+      const x = Math.random() * 256, y = Math.random() * 256;
+      const r = 12 + Math.random() * 30;
+      const grad = g.createRadialGradient(x, y, 0, x, y, r);
+      grad.addColorStop(0, Math.random() > 0.5 ? 'rgba(90,96,74,0.10)' : 'rgba(230,232,214,0.10)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grad;
+      g.beginPath();
+      g.arc(x, y, r, 0, Math.PI * 2);
+      g.fill();
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(70, 70);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+  const groundDetail = makeGroundDetailTexture();
+
   function buildTerrain() {
     const nx = SEG + 1;
     const positions = new Float32Array(nx * nx * 3);
@@ -555,12 +589,21 @@
     }
 
     const geo = new THREE.BufferGeometry();
+    const uv = new Float32Array(nx * nx * 2);
+    for (let iz = 0; iz < nx; iz++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const i = iz * nx + ix;
+        uv[i * 2] = ix / SEG;
+        uv[i * 2 + 1] = iz / SEG;
+      }
+    }
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geo.setIndex(new THREE.BufferAttribute(indices, 1));
     geo.computeVertexNormals();
 
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, map: groundDetail, bumpMap: groundDetail, bumpScale: 1.1 });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     scene.add(mesh);
@@ -782,6 +825,65 @@
     scene.add(mesh);
     return mesh;
   });
+
+  // ---------------------------------------------------------------- 硬质驳岸
+  const stoneCanvas = document.createElement('canvas');
+  stoneCanvas.width = 256;
+  stoneCanvas.height = 64;
+  const stoneCtx = stoneCanvas.getContext('2d');
+  stoneCtx.fillStyle = '#8d8779';
+  stoneCtx.fillRect(0, 0, 256, 64);
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 16; c++) {
+      const shade = 118 + Math.floor(Math.random() * 44);
+      stoneCtx.fillStyle = 'rgb(' + shade + ',' + (shade - 6) + ',' + (shade - 16) + ')';
+      stoneCtx.fillRect(c * 16 + 1, r * 16 + 1, 14, 14);
+      stoneCtx.fillStyle = 'rgba(255,255,255,0.10)';
+      stoneCtx.fillRect(c * 16 + 1, r * 16 + 1, 14, 2);
+    }
+  }
+  const stoneTex = new THREE.CanvasTexture(stoneCanvas);
+  stoneTex.wrapS = stoneTex.wrapT = THREE.RepeatWrapping;
+  stoneTex.repeat.set(120, 1.5);
+  stoneTex.colorSpace = THREE.SRGBColorSpace;
+  const stoneMat = new THREE.MeshStandardMaterial({ map: stoneTex, bumpMap: stoneTex, bumpScale: 1.2, roughness: 0.9, metalness: 0.03 });
+  const wallGeo = new THREE.BoxGeometry(4200, 2.2, 1.6);
+  [49.4, 170.6].forEach((z) => {
+    const wall = new THREE.Mesh(wallGeo, stoneMat);
+    wall.position.set(0, 0.62, z);
+    wall.castShadow = true;
+    wall.receiveShadow = true;
+    scene.add(wall);
+  });
+  const stepMat = new THREE.MeshStandardMaterial({ color: '#a9a294', roughness: 0.88 });
+  const stepGeo = new THREE.BoxGeometry(12, 0.34, 1.25);
+  [-1250, -250, 980].forEach((x) => {
+    for (let i = 0; i < 4; i++) {
+      const step = new THREE.Mesh(stepGeo, stepMat);
+      step.position.set(x, 1.02 - i * 0.28, 48.4 - i * 1.2);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      scene.add(step);
+    }
+  });
+  const riprapGeo = new THREE.DodecahedronGeometry(1, 0);
+  const riprapMat = new THREE.MeshStandardMaterial({ color: '#9a948a', roughness: 0.95, metalness: 0.02, flatShading: true });
+  const riprap = new THREE.InstancedMesh(riprapGeo, riprapMat, 160);
+  const riprapDummy = new THREE.Object3D();
+  for (let i = 0; i < 160; i++) {
+    const north = i % 2 === 0;
+    const x = -2050 + Math.random() * 4100;
+    const z = north ? 50.2 + Math.random() * 5.2 : 169.8 - Math.random() * 5.2;
+    const s = 0.7 + Math.random() * 1.4;
+    riprapDummy.position.set(x, 0.12 + Math.random() * 0.72, z);
+    riprapDummy.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    riprapDummy.scale.set(s, s * (0.6 + Math.random() * 0.5), s);
+    riprapDummy.updateMatrix();
+    riprap.setMatrixAt(i, riprapDummy.matrix);
+  }
+  riprap.castShadow = true;
+  riprap.receiveShadow = true;
+  scene.add(riprap);
 
   // ---------------------------------------------------------------- 建筑
   const BUILDING_COLORS = {
@@ -1145,6 +1247,7 @@
   addLamp(1500, -600, 3.5);
 
   // ---------------------------------------------------------------- 树
+  const treeSway = { value: 0 };
   function buildTrees() {
     let seed = 7;
     const rnd = () => {
@@ -1213,8 +1316,28 @@
       spots.push({ x: x, y: y, s: 0.7 + rnd() * 0.5, rot: rnd() * 6.28, species: 'broad' });
     }
 
+    const canopyShadowGeo = new THREE.PlaneGeometry(1, 1);
+    canopyShadowGeo.rotateX(-Math.PI / 2);
     const plant = (geo, list) => {
-      const mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }), list.length);
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uTreeTime = treeSway;
+        shader.vertexShader = 'uniform float uTreeTime;\n' + shader.vertexShader;
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\n' +
+            'float swayPhase = uTreeTime * 1.4 + instanceMatrix[3][0] * 0.045 + instanceMatrix[3][2] * 0.06;\n' +
+            'float swayAmt = max(position.y, 0.0) * 0.022;\n' +
+            'transformed.x += sin(swayPhase) * swayAmt;\n' +
+            'transformed.z += cos(swayPhase * 0.8) * swayAmt;'
+        );
+      };
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+      const shadowMesh = new THREE.InstancedMesh(
+        canopyShadowGeo,
+        new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false, opacity: 0.5 }),
+        list.length
+      );
       const dummy = new THREE.Object3D();
       const tint = new THREE.Color();
       list.forEach((spot, i) => {
@@ -1224,6 +1347,14 @@
         dummy.scale.setScalar(spot.s);
         dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix);
+        const shadowSize = (spot.species === 'conifer' ? 6.4 : 5.2) * spot.s;
+        const sx = dummy.matrix.elements[0], sz = dummy.matrix.elements[10];
+        dummy.scale.set(shadowSize, 1, shadowSize);
+        dummy.position.y = h + 0.04;
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        shadowMesh.setMatrixAt(i, dummy.matrix);
+        dummy.scale.set(sx, dummy.matrix.elements[5], sz);
         tint.setRGB(0.82 + rnd() * 0.3, 0.86 + rnd() * 0.24, 0.8 + rnd() * 0.3);
         mesh.setColorAt(i, tint);
       });
@@ -1232,11 +1363,109 @@
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       scene.add(mesh);
+      shadowMesh.instanceMatrix.needsUpdate = true;
+      scene.add(shadowMesh);
     };
     plant(coniferGeo, spots.filter((spot) => spot.species === 'conifer'));
     plant(broadleafGeo, spots.filter((spot) => spot.species === 'broad'));
   }
   buildTrees();
+
+  // 草丛：交叉面片 + 透明贴图，沿公园与河岸铺一层低矮植被
+  function buildGrass() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const g = canvas.getContext('2d');
+    g.clearRect(0, 0, 128, 128);
+    for (let i = 0; i < 20; i++) {
+      const bx = 12 + Math.random() * 104;
+      const h = 40 + Math.random() * 78;
+      const lean = (Math.random() - 0.5) * 36;
+      const grad = g.createLinearGradient(bx, 128, bx + lean, 128 - h);
+      grad.addColorStop(0, 'rgba(74,96,58,0.95)');
+      grad.addColorStop(1, 'rgba(126,150,92,0.92)');
+      g.fillStyle = grad;
+      g.beginPath();
+      g.moveTo(bx - 3.2, 128);
+      g.quadraticCurveTo(bx - 2.2 + lean * 0.3, 128 - h * 0.55, bx + lean, 128 - h);
+      g.quadraticCurveTo(bx + 2.2 + lean * 0.3, 128 - h * 0.55, bx + 3.2, 128);
+      g.closePath();
+      g.fill();
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+
+    const quad = new THREE.PlaneGeometry(1.7, 1.15);
+    quad.translate(0, 0.55, 0);
+    const quadB = quad.clone();
+    quadB.rotateY(Math.PI / 2);
+    const mergeTwo = (a, b) => {
+      const pos = [], nor = [], uv = [];
+      [a, b].forEach((geo) => {
+        const g2 = geo.toNonIndexed();
+        const p = g2.getAttribute('position');
+        const n = g2.getAttribute('normal');
+        const u = g2.getAttribute('uv');
+        for (let i = 0; i < p.count; i++) {
+          pos.push(p.getX(i), p.getY(i), p.getZ(i));
+          nor.push(n.getX(i), n.getY(i), n.getZ(i));
+          uv.push(u.getX(i), u.getY(i));
+        }
+      });
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      return geo;
+    };
+    const tuftGeo = mergeTwo(quad, quadB);
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1, metalness: 0,
+    });
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTreeTime = treeSway;
+      shader.vertexShader = 'uniform float uTreeTime;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n' +
+          'transformed.x += sin(uTreeTime * 2.1 + instanceMatrix[3][0] * 0.3) * position.y * 0.04;'
+      );
+    };
+    const zoneC = CITY.zones.find((z) => z.id === 'C');
+    const spots = [];
+    for (let i = 0; i < 2600; i++) {
+      const inPark = i < 1300;
+      let x, y;
+      if (inPark) {
+        x = lerp(zoneC.minX + 30, zoneC.maxX - 30, Math.random());
+        y = lerp(zoneC.minY + 30, zoneC.maxY - 30, Math.random());
+      } else {
+        x = lerp(-2000, 2000, Math.random());
+        y = Math.random() < 0.6 ? lerp(-56, -20, Math.random()) : lerp(-248, -212, Math.random());
+      }
+      if (roadInfoAt(x, y)) continue;
+      if (CITY.buildings.some((b) => Math.abs(b.x - x) < b.sx / 2 + 3 && Math.abs(b.y - y) < b.sy / 2 + 3)) continue;
+      spots.push({ x: x, y: y, s: 1.0 + Math.random() * 1.1, rot: Math.random() * 6.28 });
+    }
+    const mesh = new THREE.InstancedMesh(tuftGeo, mat, spots.length);
+    const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
+    spots.forEach((spot, i) => {
+      const h = heightAt(spot.x, spot.y);
+      dummy.position.set(spot.x, h, -spot.y);
+      dummy.rotation.set(0, spot.rot, 0);
+      dummy.scale.setScalar(spot.s);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      tint.setRGB(0.8 + Math.random() * 0.28, 0.88 + Math.random() * 0.2, 0.72 + Math.random() * 0.22);
+      mesh.setColorAt(i, tint);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    scene.add(mesh);
+  }
+  buildGrass();
 
   // 山坡散石，补足地形的近景细节
   function buildRocks() {
@@ -2586,6 +2815,8 @@
       }
       pos.needsUpdate = true;
     }
+
+    treeSway.value += dt;
 
     fillerMaterial.emissiveIntensity = envCur.windows * 1.7;
     storefrontMat.emissiveIntensity = envCur.windows * 1.1;
