@@ -337,7 +337,7 @@
     const envSky = new THREE.Mesh(new THREE.SphereGeometry(6000, 24, 12), envSkyMat);
     envScene.add(envSky);
     envRT = pmrem.fromScene(envScene, 0, 1, 20000);
-    [waterMaterial, railMaterial, poleMaterial, lampHeadMaterialBase].forEach((mat) => {
+    [waterMaterial, railMaterial, poleMaterial, lampHeadMaterialBase, storefrontMat, finMat, ...glassWalls].forEach((mat) => {
       if (mat) { mat.envMap = envRT.texture; mat.needsUpdate = true; }
     });
     envSky.geometry.dispose();
@@ -368,6 +368,33 @@
   }
   const stars = makeStars();
   scene.add(stars);
+
+  // 云层：柔边精灵，白天可见、随风漂移，夜间随日光淡出
+  const cloudTexture = canvasTexture(256, 256, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    const blob = (cx, cy, r, a) => {
+      const gr = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+      gr.addColorStop(0, 'rgba(255,255,255,' + a + ')');
+      gr.addColorStop(0.6, 'rgba(255,255,255,' + (a * 0.55) + ')');
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr;
+      g.fillRect(0, 0, w, h);
+    };
+    blob(72, 120, 74, 0.85); blob(150, 88, 62, 0.8); blob(122, 152, 66, 0.7);
+    blob(204, 140, 48, 0.6); blob(36, 182, 44, 0.5); blob(100, 52, 40, 0.5);
+  });
+  const cloudSpriteMat = new THREE.SpriteMaterial({ map: cloudTexture, transparent: true, opacity: 0, depthWrite: false, fog: false });
+  const clouds = [];
+  for (let i = 0; i < 9; i++) {
+    const sp = new THREE.Sprite(cloudSpriteMat.clone());
+    sp.position.set(-2900 + i * 720, 2400 + (i % 3) * 820, -2900 + (i % 4) * 1500);
+    const sc = 3200 + (i % 4) * 1100;
+    sp.scale.set(sc, sc * 0.40, 1);
+    sp.material.opacity = 0;
+    sp.userData.vx = 2.5 + (i % 3) * 1.4;
+    scene.add(sp);
+    clouds.push(sp);
+  }
 
   // ---------------------------------------------------------------- 纹理
   function canvasTexture(w, h, draw) {
@@ -471,6 +498,25 @@
     });
   }
   const facadeTexture = makeFacadeTexture();
+
+  function makeBrickTexture() {
+    return canvasTexture(128, 128, (g, w, h) => {
+      g.fillStyle = '#b6a48e'; g.fillRect(0, 0, w, h);
+      const rows = 7, cols = 4;
+      const bw = w / cols, bh = h / rows;
+      for (let r = 0; r < rows; r++) {
+        const off = (r % 2) * (bw / 2);
+        for (let c = -1; c < cols; c++) {
+          const v = 158 + Math.floor(Math.random() * 52);
+          g.fillStyle = 'rgb(' + (v + 16) + ',' + (v - 6) + ',' + (v - 22) + ')';
+          g.fillRect(c * bw + off + 1, r * bh + 1, bw - 2, bh - 2);
+          g.fillStyle = 'rgba(92,80,66,0.35)';
+          g.fillRect(c * bw + off + 1, r * bh + 1, bw - 2, 1);
+        }
+      }
+    });
+  }
+  const brickTexture = makeBrickTexture();
 
   function makeWaterNormalTexture() {
     const size = 256;
@@ -848,6 +894,86 @@
     }
   });
 
+  // ---------------------------------------------------------------- 道路标线与行道树
+  const markingMat = new THREE.MeshBasicMaterial({ color: '#dfe5e9', transparent: true, opacity: 0.85, depthWrite: false });
+  const dashGeo = new THREE.BoxGeometry(1, 0.03, 1);
+  const dashList = [];
+  function sampleRoad(road, step) {
+    const pts = [];
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const a = road.points[i], b = road.points[i + 1];
+      const seg = Math.hypot(b.x - a.x, b.y - a.y);
+      const n = Math.max(1, Math.floor(seg / step));
+      for (let k = 0; k < n; k++) {
+        const t = k / n;
+        pts.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, el: a.el + (b.el - a.el) * t });
+      }
+    }
+    return pts;
+  }
+  const roadDirs = {};
+  CITY.roads.forEach((road) => {
+    if (road.id === 'B1') return;
+    const a = road.points[0], b = road.points[road.points.length - 1];
+    const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const dir = { dx: (b.x - a.x) / L, dy: (b.y - a.y) / L };
+    roadDirs[road.id] = dir;
+    const pts = sampleRoad(road, 14);
+    for (let i = 0; i < pts.length; i += 2) dashList.push(Object.assign({ yaw: Math.atan2(dir.dx, -dir.dy) }, pts[i]));
+  });
+  const dashMesh = new THREE.InstancedMesh(dashGeo, markingMat, dashList.length);
+  const dashDummy = new THREE.Object3D();
+  dashList.forEach((pt, i) => {
+    dashDummy.position.set(pt.x, pt.el + 0.24, -pt.y);
+    dashDummy.rotation.set(0, pt.yaw, 0);
+    dashDummy.scale.set(0.26, 1, 3.8);
+    dashDummy.updateMatrix();
+    dashMesh.setMatrixAt(i, dashDummy.matrix);
+  });
+  dashMesh.instanceMatrix.needsUpdate = true;
+  dashMesh.renderOrder = 2;
+  scene.add(dashMesh);
+
+  // 行道树：四条主路两侧规则列植
+  const streetSpots = [];
+  CITY.roads.forEach((road) => {
+    if (road.id === 'B1') return;
+    const dir = roadDirs[road.id];
+    const nx = -dir.dy, ny = dir.dx;
+    const pts = sampleRoad(road, 40);
+    pts.forEach((pt, idx) => {
+      if (idx % 2) return;
+      for (const sgn of [-1, 1]) {
+        const off = road.width / 2 + 3.2;
+        const x = pt.x + nx * off * sgn, y = pt.y + ny * off * sgn;
+        if (roadInfoAt(x, y)) continue;
+        if (CITY.buildings.some((b) => Math.abs(b.x - x) < b.sx / 2 + 6 && Math.abs(b.y - y) < b.sy / 2 + 6)) continue;
+        streetSpots.push({ x: x, y: y, s: 0.9 + ((Math.round(x) * 13 + Math.round(y) * 17) % 5) * 0.04, rot: ((Math.round(x + y) % 9) - 4) * 0.35 });
+      }
+    });
+  });
+  const streetTrunkGeo = new THREE.CylinderGeometry(0.24, 0.38, 3.0, 6);
+  const streetCanopyGeo = new THREE.IcosahedronGeometry(2.8, 0);
+  const streetTrunk = new THREE.InstancedMesh(streetTrunkGeo, new THREE.MeshStandardMaterial({ color: '#6b5238', roughness: 0.95 }), streetSpots.length);
+  const streetCanopy = new THREE.InstancedMesh(streetCanopyGeo, new THREE.MeshStandardMaterial({ color: '#5f7a4a', roughness: 0.9 }), streetSpots.length);
+  const streetDummy = new THREE.Object3D();
+  streetSpots.forEach((sp, i) => {
+    const h = heightAt(sp.x, sp.y);
+    streetDummy.position.set(sp.x, h + 1.2, -sp.y);
+    streetDummy.rotation.set(0, sp.rot, 0);
+    streetDummy.scale.setScalar(sp.s);
+    streetDummy.updateMatrix();
+    streetTrunk.setMatrixAt(i, streetDummy.matrix);
+    streetDummy.position.y = h + 3.0;
+    streetDummy.updateMatrix();
+    streetCanopy.setMatrixAt(i, streetDummy.matrix);
+  });
+  streetTrunk.instanceMatrix.needsUpdate = true;
+  streetCanopy.instanceMatrix.needsUpdate = true;
+  streetTrunk.castShadow = true; streetTrunk.receiveShadow = true;
+  streetCanopy.castShadow = true; streetCanopy.receiveShadow = true;
+  scene.add(streetTrunk); scene.add(streetCanopy);
+
   // 桥墩（保留中部两根，承托斜拉塔）
   const pierMaterial = new THREE.MeshStandardMaterial({ color: '#9aa0a2', roughness: 0.9 });
   [-60, -110, -160].forEach((y) => {
@@ -1137,9 +1263,16 @@
 
   // ---------------------------------------------------------------- 建筑
   const BUILDING_COLORS = {
-    Tower: '#efe9dc', Office: '#dbe3ea', DataCenter: '#c8ced4', Exhibition: '#f0e2c4',
-    Civic: '#e4d9e9', Residential: '#ecd8c6', Retail: '#f2c98f', Toll: '#dedede',
+    Tower: '#a7c6da', Office: '#a9c1d1', DataCenter: '#8a969e', Exhibition: '#d9c59f',
+    Civic: '#d0b9d6', Residential: '#c9a087', Retail: '#e2b37c', Toll: '#9aa4ad',
   };
+  const DISTRICT_TINT = { A: '#dbe6f0', B: '#f0dcc4', D: '#e3d2e8', F: '#d3d9dd', C: '#e6e4d8' };
+  function districtAt(x, y) {
+    for (const z of CITY.zones) {
+      if (x >= z.minX && x <= z.maxX && y >= z.minY && y <= z.maxY) return z.id;
+    }
+    return null;
+  }
   const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x2f3a44, transparent: true, opacity: 0.35 });
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
   const buildingMeshes = [];
@@ -1189,9 +1322,13 @@
   const detailEntrances = [];
   const detailStorefronts = [];
   const detailSolar = [];
+  const glassWalls = [];
 
   CITY.buildings.forEach((building, index) => {
-    const color = BUILDING_COLORS[building.type] || '#d8d4cc';
+    const baseColor = BUILDING_COLORS[building.type] || '#d8d4cc';
+    const district = districtAt(building.x, building.y);
+    const color = new THREE.Color(baseColor).multiply(new THREE.Color(DISTRICT_TINT[district] || '#ffffff')).getStyle();
+    const isBrick = building.type === 'Residential';
     const winTex = windowTexture.clone();
     winTex.needsUpdate = true;
     winTex.wrapS = winTex.wrapT = THREE.RepeatWrapping;
@@ -1202,10 +1339,21 @@
     faceTex.needsUpdate = true;
     faceTex.wrapS = faceTex.wrapT = THREE.RepeatWrapping;
     faceTex.repeat.copy(winTex.repeat);
+    let faceMap = faceTex;
+    if (isBrick) {
+      faceMap = brickTexture.clone();
+      faceMap.wrapS = faceMap.wrapT = THREE.RepeatWrapping;
+      faceMap.repeat.set(clamp(building.sx / 10, 0.5, 3.0), clamp(building.h / 10, 0.5, 2.4));
+      faceMap.needsUpdate = true;
+    }
     const wall = new THREE.MeshStandardMaterial({
-      color: color, map: faceTex, bumpMap: faceTex, bumpScale: 0.22, roughness: 0.78, metalness: 0.04,
+      color: color, map: faceMap, bumpMap: faceMap, bumpScale: 0.22, roughness: 0.78, metalness: 0.04,
       emissive: new THREE.Color('#ffd39a'), emissiveMap: winTex, emissiveIntensity: 0,
     });
+    if (['Tower', 'Office', 'DataCenter'].includes(building.type)) {
+      wall.roughness = 0.22; wall.metalness = 0.7; wall.envMapIntensity = 1.05;
+      glassWalls.push(wall);
+    }
     const roof = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.70), roughness: 0.9 });
 
     const group = new THREE.Group();
@@ -1329,12 +1477,12 @@
     new THREE.MeshStandardMaterial({ color: '#2c343c', roughness: 0.35, metalness: 0.35 }),
     (b) => Math.min(b.sx * 0.3, 7.5));
   const storefrontMat = new THREE.MeshStandardMaterial({
-    color: '#33414c', roughness: 0.28, metalness: 0.45,
+    color: '#33414c', roughness: 0.18, metalness: 0.62,
     emissive: new THREE.Color('#ffd9a0'), emissiveIntensity: 0,
   });
   buildDetails(detailStorefronts, 0, 3.0, 0.5, 1.6, 0.3, storefrontMat, (b) => b.sx * 0.82);
   // 幕墙竖梃（塔楼与研发楼）
-  const finMat = new THREE.MeshStandardMaterial({ color: '#c5cbd0', roughness: 0.55, metalness: 0.35 });
+  const finMat = new THREE.MeshStandardMaterial({ color: '#c5cbd0', roughness: 0.4, metalness: 0.55 });
   const finList = [];
   CITY.buildings.forEach((b) => {
     if (!['Tower', 'Office', 'Civic', 'DataCenter', 'Exhibition'].includes(b.type)) return;
@@ -3610,6 +3758,12 @@
     mists.forEach((sp) => { sp.position.x += dt * 3.5; if (sp.position.x > 2250) sp.position.x = -2250; });
     const mistBase = state.weather === 'mist' ? 0.07 : (state.weather === 'drizzle' ? 0.05 : 0.03);
     mists.forEach((sp, i) => { sp.material.opacity = mistBase * (0.7 + 0.3 * Math.sin(elapsed * 0.25 + i)); });
+    const cloudBase = state.weather === 'cloudy' ? 0.55 : (state.weather === 'drizzle' ? 0.36 : (state.weather === 'mist' ? 0.18 : 0.38));
+    clouds.forEach((sp) => {
+      sp.position.x += sp.userData.vx * dt * 6;
+      if (sp.position.x > 2950) sp.position.x = -2950;
+      sp.material.opacity = cloudBase * clamp(envCur.sun * 1.6, 0, 1);
+    });
     if (facadeFrames) facadeFrames.visible = activeCam.position.distanceTo(new THREE.Vector3(-1500, 0, -560)) < 2200;
 
 
@@ -3705,6 +3859,10 @@
   }
 
   refreshEnv();
+  // 首帧前同步烘焙环境贴图并给云层初值，保证无头/首屏即有玻璃与水面反射、云可见
+  refreshEnvironment();
+  const _cloudBase = state.weather === 'cloudy' ? 0.55 : (state.weather === 'drizzle' ? 0.36 : (state.weather === 'mist' ? 0.18 : 0.38));
+  clouds.forEach((sp) => { sp.material.opacity = _cloudBase * clamp(envCur.sun * 1.6, 0, 1); });
   if (params.has('time') || params.has('weather') || params.has('flood') || params.has('hour')) {
     envCur.sunI = envTgt.sunI; envCur.hemi = envTgt.hemi;
     envCur.fogNear = envTgt.fogNear; envCur.fogFar = envTgt.fogFar;
