@@ -50,6 +50,8 @@ button.active, button.toggle.active {
 }
 button.toggle.active.flood { background: #d9694f; border-color: #d9694f; color: #fff; }
 button.ghost { background: transparent; }
+#hour-group input[type=range] { width: 118px; accent-color: #6fb3d8; }
+#hour-label { font-variant-numeric: tabular-nums; font-size: 11px; opacity: 0.8; min-width: 36px; text-align: right; }
 #reset-btn { margin-left: auto; }
 
 #cams {

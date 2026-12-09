@@ -224,7 +224,11 @@
   envSkyMat.uniforms = envSkyUniforms;
   let envRT = null;
   let envDirty = true;
+  let lastEnvBake = 0;
   function refreshEnvironment() {
+    const now = performance.now();
+    if (now - lastEnvBake < 260) return;
+    lastEnvBake = now;
     if (envRT) { envRT.dispose(); envRT = null; }
     envSkyUniforms.topColor.value.copy(skyUniforms.topColor.value).multiplyScalar(0.42);
     envSkyUniforms.horizonColor.value.copy(skyUniforms.horizonColor.value).multiplyScalar(0.5);
@@ -1023,6 +1027,36 @@
     },
   };
 
+  const HOUR_ANCHORS = [
+    [0, 'night'], [4.6, 'night'], [6.2, 'dawn'], [9.5, 'noon'],
+    [15.5, 'noon'], [18.2, 'dusk'], [20.6, 'rainy_night'], [24, 'night'],
+  ];
+  const HOUR_OF = { dawn: 6.2, noon: 12, dusk: 18.2, rainy_night: 20.6, night: 22.5 };
+
+  function mixTime(a, b, k) {
+    const c = (x, y) => new THREE.Color(x).lerp(new THREE.Color(y), k);
+    return {
+      sunI: lerp(a.sunI, b.sunI, k), hemi: lerp(a.hemi, b.hemi, k),
+      fogNear: lerp(a.fogNear, b.fogNear, k), fogFar: lerp(a.fogFar, b.fogFar, k),
+      exposure: lerp(a.exposure, b.exposure, k), sunEl: lerp(a.sunEl, b.sunEl, k), sunAz: lerp(a.sunAz, b.sunAz, k),
+      lamp: lerp(a.lamp, b.lamp, k), windows: lerp(a.windows, b.windows, k), stars: lerp(a.stars, b.stars, k),
+      skyTop: c(a.skyTop, b.skyTop), horizon: c(a.horizon, b.horizon),
+      sunColor: c(a.sunColor, b.sunColor), fog: c(a.fog, b.fog), ground: c(a.ground, b.ground),
+    };
+  }
+
+  function envBaseAt(hour) {
+    const h = ((hour % 24) + 24) % 24;
+    let a = HOUR_ANCHORS[0], b = HOUR_ANCHORS[HOUR_ANCHORS.length - 1];
+    for (let i = 0; i < HOUR_ANCHORS.length - 1; i++) {
+      if (h >= HOUR_ANCHORS[i][0] && h <= HOUR_ANCHORS[i + 1][0]) {
+        a = HOUR_ANCHORS[i]; b = HOUR_ANCHORS[i + 1]; break;
+      }
+    }
+    const t = (h - a[0]) / Math.max(0.001, b[0] - a[0]);
+    return mixTime(TIMES[a[1]], TIMES[b[1]], t * t * (3 - 2 * t));
+  }
+
   const WEATHERS = {
     clear: { sun: 1.0, hemi: 1.0, fogNear: 1.0, fogFar: 1.0, rain: 0, sky: '#cfe4f2', sunAz: 0 },
     cloudy: { sun: 0.55, hemi: 0.9, fogNear: 0.75, fogFar: 0.8, rain: 0, sky: '#c3cdd6', sunAz: 0 },
@@ -1031,7 +1065,7 @@
   };
 
   const state = {
-    time: 'noon', weather: 'clear', traffic: true, flood: false, nightShow: false,
+    time: 'noon', hour: 12, hourMode: false, weather: 'clear', traffic: true, flood: false, nightShow: false,
     nightShowStart: 0, lampManual: true, lampBrightness: 0.8,
   };
 
@@ -1045,7 +1079,7 @@
   const envTgt = { ...envCur, skyTop: envCur.skyTop.clone(), horizon: envCur.horizon.clone(), sunColor: envCur.sunColor.clone(), fogColor: envCur.fogColor.clone(), ground: envCur.ground.clone() };
 
   function computeEnvTarget() {
-    const t = TIMES[state.time];
+    const t = state.hourMode ? envBaseAt(state.hour) : TIMES[state.time];
     const w = WEATHERS[state.weather];
     return {
       sunI: t.sunI * w.sun, hemi: t.hemi * w.hemi,
@@ -1088,7 +1122,7 @@
     envDirty = true;
   }
   function wRain() {
-    return state.weather === 'drizzle' || state.time === 'rainy_night';
+    return state.weather === 'drizzle' || (!state.hourMode && state.time === 'rainy_night');
   }
 
   function updateEnvironment(dt, now) {
@@ -1618,6 +1652,17 @@
   });
 
   // ---------------------------------------------------------------- UI
+  const hourInput = $('hour');
+  const hourLabel = $('hour-label');
+  function fmtHour(h) {
+    const total = Math.round(((h % 24) + 24) % 24 * 60) % 1440;
+    return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
+  }
+  function syncHourUI() {
+    if (hourInput) hourInput.value = String(state.hour);
+    if (hourLabel) hourLabel.textContent = fmtHour(state.hour);
+  }
+
   const panel = $('panel');
   const panelBody = $('panel-body');
 
@@ -1788,7 +1833,10 @@
   }
 
   function setTime(name) {
+    state.hourMode = false;
     state.time = name;
+    if (HOUR_OF[name] != null) state.hour = HOUR_OF[name];
+    syncHourUI();
     document.querySelectorAll('#time-group button').forEach((b) => b.classList.toggle('active', b.dataset.time === name));
     refreshEnv();
   }
@@ -1800,6 +1848,14 @@
   }
 
   document.querySelectorAll('#time-group button').forEach((b) => b.addEventListener('click', () => setTime(b.dataset.time)));
+  function setHour(h) {
+    state.hourMode = true;
+    state.hour = ((h % 24) + 24) % 24;
+    document.querySelectorAll('#time-group button').forEach((b) => b.classList.remove('active'));
+    syncHourUI();
+    refreshEnv();
+  }
+  if (hourInput) hourInput.addEventListener('input', () => setHour(parseFloat(hourInput.value)));
   document.querySelectorAll('#weather-group button').forEach((b) => b.addEventListener('click', () => setWeather(b.dataset.weather)));
 
   $('traffic-btn').addEventListener('click', () => {
@@ -1963,6 +2019,7 @@
   const params = new URLSearchParams(window.location.search);
   const bloomEnabled = params.get('bloom') !== '0';
   if (TIMES[params.get('time')]) setTime(params.get('time'));
+  if (params.has('hour')) setHour(parseFloat(params.get('hour')));
   if (WEATHERS[params.get('weather')]) setWeather(params.get('weather'));
   if (params.get('flood') === '1') setFlood(true);
   if (params.get('open')) {
@@ -1984,7 +2041,7 @@
   }
 
   refreshEnv();
-  if (params.has('time') || params.has('weather') || params.has('flood')) {
+  if (params.has('time') || params.has('weather') || params.has('flood') || params.has('hour')) {
     envCur.sunI = envTgt.sunI; envCur.hemi = envTgt.hemi;
     envCur.fogNear = envTgt.fogNear; envCur.fogFar = envTgt.fogFar;
     envCur.exposure = envTgt.exposure; envCur.lamp = envTgt.lamp;
