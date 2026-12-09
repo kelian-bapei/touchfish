@@ -332,6 +332,25 @@
   }
   const windowTexture = makeWindowTexture();
 
+  function makeSparseWindowTexture() {
+    return canvasTexture(128, 256, (g, w, h) => {
+      g.fillStyle = '#000000';
+      g.fillRect(0, 0, w, h);
+      const cols = 4, rows = 8;
+      const cw = w / cols, rh = h / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (Math.random() < 0.24) {
+            const warm = 205 + Math.floor(Math.random() * 50);
+            g.fillStyle = 'rgb(' + warm + ',' + Math.floor(warm * 0.82) + ',' + Math.floor(warm * 0.55) + ')';
+            g.fillRect(c * cw + 3, r * rh + 5, cw - 6, rh - 10);
+          }
+        }
+      }
+    });
+  }
+  const sparseWindowTexture = makeSparseWindowTexture();
+
   // 白天可见的立面：窗洞 + 楼板线，用 map 与建筑色相乘
   function makeFacadeTexture() {
     return canvasTexture(128, 256, (g, w, h) => {
@@ -919,7 +938,7 @@
     const winTex = windowTexture.clone();
     winTex.needsUpdate = true;
     winTex.wrapS = winTex.wrapT = THREE.RepeatWrapping;
-    winTex.repeat.set(Math.max(1.4, building.sx / 13), Math.max(1.4, building.h / 26));
+    winTex.repeat.set(clamp(building.sx / 14, 0.45, 2.6), clamp(building.h / 28, 0.45, 2.6));
     winTex.colorSpace = THREE.SRGBColorSpace;
 
     const faceTex = facadeTexture.clone();
@@ -927,7 +946,7 @@
     faceTex.wrapS = faceTex.wrapT = THREE.RepeatWrapping;
     faceTex.repeat.copy(winTex.repeat);
     const wall = new THREE.MeshStandardMaterial({
-      color: color, map: faceTex, bumpMap: faceTex, bumpScale: 0.5, roughness: 0.78, metalness: 0.04,
+      color: color, map: faceTex, bumpMap: faceTex, bumpScale: 0.22, roughness: 0.78, metalness: 0.04,
       emissive: new THREE.Color('#ffd39a'), emissiveMap: winTex, emissiveIntensity: 0,
     });
     const roof = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.70), roughness: 0.9 });
@@ -1056,8 +1075,8 @@
   const finMat = new THREE.MeshStandardMaterial({ color: '#c5cbd0', roughness: 0.55, metalness: 0.35 });
   const finList = [];
   CITY.buildings.forEach((b) => {
-    if (b.type !== 'Tower' && b.type !== 'Office') return;
-    const step = 6;
+    if (!['Tower', 'Office', 'Civic', 'DataCenter', 'Exhibition'].includes(b.type)) return;
+    const step = b.type === 'Tower' || b.type === 'Office' ? 6 : 9;
     for (let x = -b.sx / 2 + step; x < b.sx / 2; x += step) {
       finList.push([b, x, b.sy / 2 + 0.25]);
       finList.push([b, x, -b.sy / 2 - 0.25]);
@@ -1109,19 +1128,23 @@
 
   // ---------------------------------------------------------------- 填充体块
   // 只补城市肌理：不可交互、不可拾取，避开命名建筑与道路。
-  const fillerTex = windowTexture.clone();
-  fillerTex.needsUpdate = true;
-  fillerTex.wrapS = fillerTex.wrapT = THREE.RepeatWrapping;
-  fillerTex.repeat.set(3, 6);
-  fillerTex.colorSpace = THREE.SRGBColorSpace;
-  const fillerFace = facadeTexture.clone();
-  fillerFace.needsUpdate = true;
-  fillerFace.wrapS = fillerFace.wrapT = THREE.RepeatWrapping;
-  fillerFace.repeat.set(3, 6);
-  const fillerMaterial = new THREE.MeshStandardMaterial({
-    color: '#c9ced1', map: fillerFace, bumpMap: fillerFace, bumpScale: 0.35, roughness: 0.9, metalness: 0.02,
-    emissive: new THREE.Color('#ffdca8'), emissiveMap: fillerTex, emissiveIntensity: 0,
-  });
+  function makeFillerMaterial(repeatX, repeatY) {
+    const win = sparseWindowTexture.clone();
+    win.needsUpdate = true;
+    win.wrapS = win.wrapT = THREE.RepeatWrapping;
+    win.repeat.set(repeatX, repeatY);
+    win.colorSpace = THREE.SRGBColorSpace;
+    const face = facadeTexture.clone();
+    face.needsUpdate = true;
+    face.wrapS = face.wrapT = THREE.RepeatWrapping;
+    face.repeat.set(repeatX, repeatY);
+    return new THREE.MeshStandardMaterial({
+      color: '#c9ced1', map: face, bumpMap: face, bumpScale: 0.18, roughness: 0.9, metalness: 0.02,
+      emissive: new THREE.Color('#ffdca8'), emissiveMap: win, emissiveIntensity: 0,
+    });
+  }
+  const fillerMatLow = makeFillerMaterial(2, 1);
+  const fillerMatTall = makeFillerMaterial(2, 2);
   const FILLER_RULES = {
     A: { step: 128, hMin: 16, hMax: 52, sMin: 26, sMax: 44, skip: 0.18 },
     B: { step: 124, hMin: 24, hMax: 64, sMin: 24, sMax: 42, skip: 0.14 },
@@ -1151,36 +1174,125 @@
         const sx = rule.sMin + Math.random() * (rule.sMax - rule.sMin);
         const sy = rule.sMin + Math.random() * (rule.sMax - rule.sMin);
         const h = rule.hMin + Math.random() * (rule.hMax - rule.hMin);
-        fillerList.push({ x: cx, y: cy, sx: sx, sy: sy, h: h, rot: (Math.random() - 0.5) * 0.16, el: zone.el });
+        fillerList.push({ x: cx, y: cy, sx: sx, sy: sy, h: h, rot: (Math.random() - 0.5) * 0.16, el: zone.el, zoneId: zone.id });
       }
     }
   });
-  const fillerMesh = new THREE.InstancedMesh(unitBox, fillerMaterial, fillerList.length);
+  const FILLER_HSL = {
+    A: [0.56, 0.06, 0.80],
+    B: [0.085, 0.15, 0.76],
+    D: [0.73, 0.05, 0.82],
+    F: [0.58, 0.03, 0.72],
+  };
   const fillerDummy = new THREE.Object3D();
   const fillerColor = new THREE.Color();
-  fillerList.forEach((f, i) => {
-    fillerDummy.position.set(f.x, f.el + f.h / 2, -f.y);
+  const lowList = fillerList.filter((f) => f.h < 26);
+  const tallList = fillerList.filter((f) => f.h >= 26);
+  const plantFillers = (list, material) => {
+    const mesh = new THREE.InstancedMesh(unitBox, material, list.length);
+    list.forEach((f, i) => {
+      fillerDummy.position.set(f.x, f.el + f.h / 2, -f.y);
+      fillerDummy.rotation.set(0, f.rot, 0);
+      fillerDummy.scale.set(f.sx, f.h, f.sy);
+      fillerDummy.updateMatrix();
+      mesh.setMatrixAt(i, fillerDummy.matrix);
+      const base = FILLER_HSL[f.zoneId] || FILLER_HSL.A;
+      fillerColor.setHSL(
+        base[0] + (Math.random() - 0.5) * 0.03,
+        clamp(base[1] + (Math.random() - 0.5) * 0.04, 0.02, 0.24),
+        clamp(base[2] + (Math.random() - 0.5) * 0.12, 0.58, 0.9)
+      );
+      mesh.setColorAt(i, fillerColor);
+    });
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+    return mesh;
+  };
+  plantFillers(lowList, fillerMatLow);
+  plantFillers(tallList, fillerMatTall);
+
+  // 裙房基座
+  const podiumList = fillerList.filter((f) => f.h >= 18);
+  const fillerPodium = new THREE.InstancedMesh(
+    unitBox,
+    new THREE.MeshStandardMaterial({ color: '#b6bbbf', roughness: 0.9, metalness: 0.03 }),
+    podiumList.length
+  );
+  podiumList.forEach((f, i) => {
+    fillerDummy.position.set(f.x, f.el + 2.0, -f.y);
     fillerDummy.rotation.set(0, f.rot, 0);
-    fillerDummy.scale.set(f.sx, f.h, f.sy);
+    fillerDummy.scale.set(f.sx * 1.14, 4.0, f.sy * 1.14);
     fillerDummy.updateMatrix();
-    fillerMesh.setMatrixAt(i, fillerDummy.matrix);
-    fillerColor.setHSL(0.56 + Math.random() * 0.05, 0.04 + Math.random() * 0.05, 0.72 + Math.random() * 0.16);
-    fillerMesh.setColorAt(i, fillerColor);
+    fillerPodium.setMatrixAt(i, fillerDummy.matrix);
   });
-  fillerMesh.castShadow = true;
-  fillerMesh.receiveShadow = true;
-  scene.add(fillerMesh);
+  fillerPodium.castShadow = true;
+  fillerPodium.receiveShadow = true;
+  scene.add(fillerPodium);
+
+  // 屋顶设备
+  const roofList = [];
+  tallList.forEach((f) => {
+    for (let k = 0; k < 2; k++) {
+      roofList.push({
+        f: f,
+        ox: (Math.random() - 0.5) * f.sx * 0.45,
+        oz: (Math.random() - 0.5) * f.sy * 0.45,
+        w: 2 + Math.random() * 3,
+        d: 2 + Math.random() * 3,
+        hh: 1 + Math.random() * 2.2,
+      });
+    }
+  });
+  const roofUnits = new THREE.InstancedMesh(
+    unitBox,
+    new THREE.MeshStandardMaterial({ color: '#a9aeb2', roughness: 0.92 }),
+    roofList.length
+  );
+  roofList.forEach((r, i) => {
+    const c = Math.cos(r.f.rot), s2 = Math.sin(r.f.rot);
+    fillerDummy.position.set(r.f.x + r.ox * c - r.oz * s2, r.f.el + r.f.h + r.hh / 2, -r.f.y + r.ox * s2 + r.oz * c);
+    fillerDummy.rotation.set(0, r.f.rot, 0);
+    fillerDummy.scale.set(r.w, r.hh, r.d);
+    fillerDummy.updateMatrix();
+    roofUnits.setMatrixAt(i, fillerDummy.matrix);
+  });
+  roofUnits.castShadow = true;
+  scene.add(roofUnits);
+
+  // 高层填充楼的四角柱
+  const finMatFiller = new THREE.MeshStandardMaterial({ color: '#b2b7bb', roughness: 0.6, metalness: 0.25 });
+  const fillerFins = new THREE.InstancedMesh(unitBox, finMatFiller, tallList.length * 4);
+  let finIndex = 0;
+  tallList.forEach((f) => {
+    [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach((pair) => {
+      const lx = pair[0] * f.sx / 2, lz = pair[1] * f.sy / 2;
+      const c = Math.cos(f.rot), s2 = Math.sin(f.rot);
+      fillerDummy.position.set(f.x + lx * c - lz * s2, f.el + f.h / 2, -f.y + lx * s2 + lz * c);
+      fillerDummy.rotation.set(0, f.rot, 0);
+      fillerDummy.scale.set(0.5, f.h, 0.5);
+      fillerDummy.updateMatrix();
+      fillerFins.setMatrixAt(finIndex++, fillerDummy.matrix);
+    });
+  });
+  fillerFins.castShadow = true;
+  scene.add(fillerFins);
 
   const capMesh = new THREE.InstancedMesh(unitBox, new THREE.MeshStandardMaterial({ color: '#b9bec2', roughness: 0.92 }), fillerList.length);
+  const capColor = new THREE.Color();
   fillerList.forEach((f, i) => {
     fillerDummy.position.set(f.x, f.el + f.h + 0.45, -f.y);
     fillerDummy.rotation.set(0, f.rot, 0);
     fillerDummy.scale.set(f.sx * 1.03, 0.9, f.sy * 1.03);
     fillerDummy.updateMatrix();
     capMesh.setMatrixAt(i, fillerDummy.matrix);
+    const base = FILLER_HSL[f.zoneId] || FILLER_HSL.A;
+    capColor.setHSL(base[0], clamp(base[1] + 0.02, 0.02, 0.26), clamp(base[2] - 0.22, 0.4, 0.7));
+    capMesh.setColorAt(i, capColor);
   });
   capMesh.castShadow = true;
   scene.add(capMesh);
+
 
   // ---------------------------------------------------------------- 路灯
   const poleMaterial = new THREE.MeshStandardMaterial({ color: '#4a5158', roughness: 0.6, metalness: 0.4 });
@@ -2917,7 +3029,8 @@
 
     treeSway.value += dt;
 
-    fillerMaterial.emissiveIntensity = envCur.windows * 1.7;
+    fillerMatLow.emissiveIntensity = envCur.windows * 1.15;
+    fillerMatTall.emissiveIntensity = envCur.windows * 1.15;
     storefrontMat.emissiveIntensity = envCur.windows * 1.1;
 
     // 近处路灯的真实照明：按距离选 3 盏，夜间/黄昏渐亮
