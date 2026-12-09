@@ -10,6 +10,10 @@
 | 白天（默认视角） | 夜晚 | 汛期 + 夜晚 |
 |---|---|---|
 | ![](screenshots/day.png) | ![](screenshots/night.png) | ![](screenshots/flood-night.png) |
+
+薄雾天气（07:00）：
+
+![薄雾](screenshots/mist.png)
 | 园区近景 | 夜间窗光 | |
 | ![](screenshots/detail-campus.png) | ![](screenshots/detail-night.png) | |
 
