@@ -1407,6 +1407,164 @@
   scene.add(capMesh);
 
 
+  // ---------------------------------------------------------------- 连接道路与园路
+  function edgeToward(b, tx, ty) {
+    const dx = tx - b.x, dy = ty - b.y;
+    const L = Math.hypot(dx, dy) || 1;
+    const ux = dx / L, uy = dy / L;
+    const ex = (b.sx / 2 + 2) / Math.max(0.2, Math.abs(ux));
+    const ey = (b.sy / 2 + 2) / Math.max(0.2, Math.abs(uy));
+    const t = Math.min(ex, ey);
+    return { x: b.x + ux * t, y: b.y + uy * t };
+  }
+
+  function nearestRoadPoint(x, y) {
+    let best = null;
+    CITY.roads.forEach((road) => {
+      if (road.id === 'B1') return;
+      const pts = road.points;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const vx = b.x - a.x, vy = b.y - a.y;
+        const len2 = vx * vx + vy * vy || 1;
+        let t = ((x - a.x) * vx + (y - a.y) * vy) / len2;
+        t = Math.max(0, Math.min(1, t));
+        const px = a.x + vx * t, py = a.y + vy * t;
+        const d = Math.hypot(px - x, py - y);
+        if (!best || d < best.d) best = { x: px, y: py, d: d, width: road.width || 24 };
+      }
+    });
+    return best;
+  }
+
+  function curvePts(ctrl, n) {
+    const curve = new THREE.CatmullRomCurve3(
+      ctrl.map((p) => new THREE.Vector3(p.x, 0, -p.y)), false, 'centripetal', 0.5,
+    );
+    return curve.getPoints(n).map((v) => ({ x: v.x, y: -v.z }));
+  }
+
+  function pushOutside(p) {
+    const blocks = CITY.buildings.concat(fillerList);
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      const hx = (b.sx || 12) / 2 + 3.5;
+      const hy = (b.sy || 12) / 2 + 3.5;
+      const dx = p.x - b.x, dy = p.y - b.y;
+      if (Math.abs(dx) < hx && Math.abs(dy) < hy) {
+        const px = hx - Math.abs(dx), py = hy - Math.abs(dy);
+        if (px < py) p.x = b.x + (dx >= 0 ? hx : -hx);
+        else p.y = b.y + (dy >= 0 ? hy : -hy);
+      }
+    }
+    return p;
+  }
+
+  function jitteredCurve(a, b, width) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const L = Math.hypot(dx, dy) || 1;
+    const nx = -dy / L, ny = dx / L;
+    const amp = Math.min(26, L * 0.16);
+    const sign = (a.x + a.y) % 2 > 1 ? 1 : -1;
+    const m1 = { x: a.x + dx * 0.34 + nx * amp * sign, y: a.y + dy * 0.34 + ny * amp * sign };
+    const m2 = { x: a.x + dx * 0.68 - nx * amp * sign, y: a.y + dy * 0.68 - ny * amp * sign };
+    const raw = curvePts([a, m1, m2, b], 30);
+    raw.forEach((p, i) => {
+      if (i === 0 || i === raw.length - 1) return;
+      pushOutside(p);
+    });
+    return raw;
+  }
+
+  const pathSpecs = [];
+  const zonePaths = [
+    { zone: 'A', width: 5.2, color: '#565c61', curb: true },
+    { zone: 'B', width: 4.4, color: '#5c6166', curb: true },
+    { zone: 'D', width: 6.6, color: '#7d8079', curb: true },
+    { zone: 'F', width: 6.8, color: '#565b5f', curb: true },
+  ];
+  zonePaths.forEach((def) => {
+    const list = CITY.buildings.filter((b) => b.zone === def.zone).sort((a, b) => a.x - b.x);
+    if (!list.length) return;
+    for (let i = 0; i < list.length - 1; i++) {
+      const a = list[i], b = list[i + 1];
+      const pa = edgeToward(a, b.x, b.y);
+      const pb = edgeToward(b, a.x, a.y);
+      pathSpecs.push({ pts: jitteredCurve(pa, pb, def.width), width: def.width, color: def.color, curb: true });
+    }
+    [list[0], list[list.length - 1]].forEach((b) => {
+      const road = nearestRoadPoint(b.x, b.y);
+      if (!road || road.d > 420) return;
+      const from = edgeToward(b, road.x, road.y);
+      const to = { x: road.x + ((b.x - road.x) / (road.d || 1)) * (road.width * 0.5 + 2), y: road.y + ((b.y - road.y) / (road.d || 1)) * (road.width * 0.5 + 2) };
+      pathSpecs.push({ pts: jitteredCurve(from, to, Math.min(def.width, 4.6)), width: Math.min(def.width, 4.6), color: def.color, curb: true });
+    });
+  });
+
+  // 公园蜿蜒步道（C 绿心）
+  const parkA = { x: 860, y: -260 };
+  const parkB = { x: -260, y: -930 };
+  const board = { x: 420, y: -620 };
+  pathSpecs.push({ pts: jitteredCurve(parkA, board, 3.2), width: 3.2, color: '#a89b85', curb: false });
+  pathSpecs.push({ pts: jitteredCurve(board, parkB, 3.2), width: 3.2, color: '#a89b85', curb: false });
+  pathSpecs.push({ pts: jitteredCurve({ x: -240, y: -300 }, { x: 700, y: -980 }, 2.8), width: 2.8, color: '#9d917c', curb: false });
+
+  function buildPathGeometry(specs, yOffset, widthDelta, overrideColor) {
+    const pos = [];
+    const col = [];
+    const idx = [];
+    let base = 0;
+    specs.forEach((spec) => {
+      const pts = spec.pts;
+      const color = new THREE.Color(overrideColor || spec.color);
+      const hw = Math.max(0.6, spec.width + widthDelta) / 2;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(pts.length - 1, i + 1)];
+        let tx = next.x - prev.x, ty = next.y - prev.y;
+        const L = Math.hypot(tx, ty) || 1;
+        tx /= L; ty /= L;
+        const nx = -ty, ny = tx;
+        const lx = p.x - nx * hw, ly = p.y - ny * hw;
+        const rx = p.x + nx * hw, ry = p.y + ny * hw;
+        pos.push(lx, heightAt(lx, ly) + yOffset, -ly);
+        pos.push(rx, heightAt(rx, ry) + yOffset, -ry);
+        const shade = 0.9 + Math.random() * 0.14;
+        col.push(color.r * shade, color.g * shade, color.b * shade);
+        col.push(color.r * shade, color.g * shade, color.b * shade);
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = base + i * 2;
+        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+      base += pts.length * 2;
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  const pathMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  });
+  const curbMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.98, metalness: 0, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  });
+
+  const curbSpecs = pathSpecs.filter((spec) => spec.curb);
+  const curbMesh = new THREE.Mesh(buildPathGeometry(curbSpecs, 0.06, 1.8, '#a6a79f'), curbMat);
+  curbMesh.receiveShadow = true;
+  scene.add(curbMesh);
+
+  const pathMesh = new THREE.Mesh(buildPathGeometry(pathSpecs, 0.12, 0), pathMat);
+  pathMesh.receiveShadow = true;
+  scene.add(pathMesh);
+
   // ---------------------------------------------------------------- 路灯
   const poleMaterial = new THREE.MeshStandardMaterial({ color: '#4a5158', roughness: 0.6, metalness: 0.4 });
   const lampHeadMaterialBase = new THREE.MeshStandardMaterial({
