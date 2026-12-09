@@ -992,10 +992,97 @@
 
   // ---------------------------------------------------------------- 车流
   const cars = [];
+  let carShadowMesh = null;
+  let carHeadMesh = null;
+  let carTailMesh = null;
+
+  // 低多边形车辆：车身 + 深色车窗 + 四个车轮 + 前后灯位，合并成一个带顶点色的几何体
+  function makeCarGeometry() {
+    const parts = [];
+    const add = (geo, x, y, z, color, rot) => {
+      const m = new THREE.Matrix4().compose(
+        new THREE.Vector3(x, y, z),
+        rot || new THREE.Quaternion(),
+        new THREE.Vector3(1, 1, 1)
+      );
+      parts.push({ geo: geo, matrix: m, color: color });
+    };
+    const quatX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+
+    // 下车身：带前脸/尾部折线的侧轮廓，沿 z 挤出成实体
+    const bodyShape = new THREE.Shape();
+    bodyShape.moveTo(2.2, 0.32);
+    bodyShape.lineTo(2.24, 0.64);
+    bodyShape.lineTo(2.16, 0.8);
+    bodyShape.lineTo(1.3, 0.88);
+    bodyShape.lineTo(-2.14, 0.9);
+    bodyShape.lineTo(-2.2, 0.64);
+    bodyShape.lineTo(-2.2, 0.32);
+    bodyShape.closePath();
+    const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, { depth: 1.8, bevelEnabled: false, steps: 1 });
+    bodyGeo.translate(0, 0, -0.9);
+    add(bodyGeo, 0, 0, 0, '#f2f4f6');
+
+    // 座舱：深色玻璃体，前挡/后窗由斜面自然形成
+    const cabinShape = new THREE.Shape();
+    cabinShape.moveTo(0.72, 0.88);
+    cabinShape.lineTo(0.56, 1.4);
+    cabinShape.lineTo(-0.8, 1.42);
+    cabinShape.lineTo(-1.26, 0.88);
+    cabinShape.closePath();
+    const cabinGeo = new THREE.ExtrudeGeometry(cabinShape, { depth: 1.64, bevelEnabled: false, steps: 1 });
+    cabinGeo.translate(0, 0, -0.82);
+    add(cabinGeo, 0, 0, 0, '#242c36');
+
+    // 车顶盖 + 后视镜
+    add(new THREE.BoxGeometry(1.44, 0.06, 1.66), -0.12, 1.44, 0, '#e8ecee');
+    add(new THREE.BoxGeometry(0.14, 0.1, 0.2), 0.66, 1.02, 0.94, '#d8dde0');
+    add(new THREE.BoxGeometry(0.14, 0.1, 0.2), 0.66, 1.02, -0.94, '#d8dde0');
+
+    // 四轮
+    [1.4, -1.42].forEach((wx) => {
+      [0.92, -0.92].forEach((wz) => {
+        add(new THREE.CylinderGeometry(0.36, 0.36, 0.28, 14), wx, 0.37, wz, '#15181c', quatX);
+      });
+    });
+
+    // 前照灯 / 尾灯 / 格栅
+    add(new THREE.BoxGeometry(0.1, 0.16, 0.42), 2.2, 0.68, 0.56, '#fff0c9');
+    add(new THREE.BoxGeometry(0.1, 0.16, 0.42), 2.2, 0.68, -0.56, '#fff0c9');
+    add(new THREE.BoxGeometry(0.1, 0.15, 0.36), -2.2, 0.7, 0.56, '#ff4a3d');
+    add(new THREE.BoxGeometry(0.1, 0.15, 0.36), -2.2, 0.7, -0.56, '#ff4a3d');
+    add(new THREE.BoxGeometry(0.06, 0.14, 1.14), 2.24, 0.46, 0, '#2a3036');
+
+    const pos = [], nor = [], uv = [], col = [];
+    const color = new THREE.Color();
+    parts.forEach((part) => {
+      const g = part.geo.toNonIndexed();
+      g.applyMatrix4(part.matrix);
+      const p = g.getAttribute('position');
+      const n = g.getAttribute('normal');
+      const u = g.getAttribute('uv');
+      color.set(part.color);
+      for (let i = 0; i < p.count; i++) {
+        pos.push(p.getX(i), p.getY(i), p.getZ(i));
+        nor.push(n.getX(i), n.getY(i), n.getZ(i));
+        uv.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0);
+        col.push(color.r, color.g, color.b);
+      }
+      g.dispose();
+      part.geo.dispose();
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    return geo;
+  }
+
   function buildCars() {
     const count = 70;
-    const bodyGeo = new THREE.BoxGeometry(1, 1, 1);
-    const bodyMat = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.35 });
+    const bodyGeo = makeCarGeometry();
+    const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, metalness: 0.32 });
     const carMesh = new THREE.InstancedMesh(bodyGeo, bodyMat, count);
     carMesh.castShadow = true;
     carMesh.receiveShadow = true;
@@ -1007,11 +1094,31 @@
       const a = road.points[0], b = road.points[road.points.length - 1];
       const dir = i % 2 === 0 ? 1 : -1;
       const lane = dir > 0 ? road.width * 0.22 : -road.width * 0.22;
-      cars.push({ road: road, dir: dir, lane: lane, s: Math.random() * 1, speed: 9 + Math.random() * 9 });
+      cars.push({ road: road, dir: dir, lane: lane, s: (i * 0.1379 + 0.05) % 1, speed: 9 + (i % 7) * 1.35 });
       carMesh.setColorAt(i, new THREE.Color(palette[i % palette.length]));
     }
     carMesh.instanceColor.needsUpdate = true;
     scene.add(carMesh);
+    carShadowMesh = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(5.2, 2.4),
+      new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false, opacity: 0.5 }),
+      count
+    );
+    carShadowMesh.renderOrder = 3;
+    scene.add(carShadowMesh);
+
+    carHeadMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.08, 0.13, 1.5),
+      new THREE.MeshBasicMaterial({ color: 0xfff3cf }),
+      count
+    );
+    carTailMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.08, 0.11, 1.4),
+      new THREE.MeshBasicMaterial({ color: 0xff3b30 }),
+      count
+    );
+    scene.add(carHeadMesh);
+    scene.add(carTailMesh);
     return carMesh;
   }
   const carMesh = buildCars();
@@ -1973,6 +2080,9 @@
   // ---------------------------------------------------------------- 循环
   const clock = new THREE.Clock();
   const carDummy = new THREE.Object3D();
+  const carShadowDummy = new THREE.Object3D();
+  const carLightDummy = new THREE.Object3D();
+  const qTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
   let elapsed = 0;
   let hideLoading = false;
 
@@ -2011,14 +2121,37 @@
         const nx = -dy / len, ny = dx / len;
         const x = px + nx * car.lane, y = py + ny * car.lane;
         const el = lerp(a.el, b.el, t);
-        carDummy.position.set(x, el + 0.95, -y);
+        carDummy.position.set(x, el + 0.14, -y);
         const heading = new THREE.Vector3(dx / len * car.dir, 0, -dy / len * car.dir);
         carDummy.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), heading);
-        carDummy.scale.set(4.6, 1.5, 1.95);
         carDummy.updateMatrix();
         carMesh.setMatrixAt(i, carDummy.matrix);
+        if (carShadowMesh) {
+          carShadowDummy.position.set(x, el + 0.135, -y);
+          carShadowDummy.quaternion.copy(carDummy.quaternion).multiply(qTilt);
+          carShadowDummy.updateMatrix();
+          carShadowMesh.setMatrixAt(i, carShadowDummy.matrix);
+        }
+        if (carHeadMesh) {
+          carLightDummy.quaternion.copy(carDummy.quaternion);
+          carLightDummy.position.set(x + heading.x * 2.24, el + 0.72, -y + heading.z * 2.24);
+          carLightDummy.updateMatrix();
+          carHeadMesh.setMatrixAt(i, carLightDummy.matrix);
+          carLightDummy.position.set(x - heading.x * 2.24, el + 0.7, -y - heading.z * 2.24);
+          carLightDummy.updateMatrix();
+          carTailMesh.setMatrixAt(i, carLightDummy.matrix);
+        }
       });
       carMesh.instanceMatrix.needsUpdate = true;
+      if (carShadowMesh) carShadowMesh.instanceMatrix.needsUpdate = true;
+      if (carHeadMesh) {
+        carHeadMesh.instanceMatrix.needsUpdate = true;
+        carTailMesh.instanceMatrix.needsUpdate = true;
+        const nf = clamp(envCur.stars, 0, 1);
+        const f = 0.55 + 0.45 * nf;
+        carHeadMesh.material.color.setRGB(1 * f, 0.95 * f, 0.78 * f);
+        carTailMesh.material.color.setRGB(1 * f, 0.24 * f, 0.2 * f);
+      }
     }
 
     // 雨
