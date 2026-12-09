@@ -1575,6 +1575,10 @@
   let carShadowMesh = null;
   let carHeadMesh = null;
   let carTailMesh = null;
+  const buses = [];
+  let busMesh = null;
+  let busBandMesh = null;
+  const trafficLights = [];
 
   // 低多边形车辆：车身 + 深色车窗 + 四个车轮 + 前后灯位，合并成一个带顶点色的几何体
   function makeCarGeometry() {
@@ -1686,6 +1690,73 @@
     );
     carShadowMesh.renderOrder = 3;
     scene.add(carShadowMesh);
+
+    // 公交：更长更慢的一层车流
+    const busGeo = new THREE.BoxGeometry(10, 2.9, 2.5);
+    busGeo.translate(0, 1.45, 0);
+    const busBandGeo = new THREE.BoxGeometry(9.4, 0.95, 2.56);
+    busBandGeo.translate(0, 1.95, 0);
+    const BUS_COUNT = 10;
+    busMesh = new THREE.InstancedMesh(busGeo, new THREE.MeshStandardMaterial({ color: '#dfe6ea', roughness: 0.6, metalness: 0.2 }), BUS_COUNT);
+    busBandMesh = new THREE.InstancedMesh(busBandGeo, new THREE.MeshStandardMaterial({ color: '#2a343d', roughness: 0.5, metalness: 0.1 }), BUS_COUNT);
+    busMesh.castShadow = true;
+    busMesh.receiveShadow = true;
+    for (let i = 0; i < BUS_COUNT; i++) {
+      const road = usable[i % usable.length];
+      const dir = i % 2 === 0 ? 1 : -1;
+      const a0 = road.points[0], b0 = road.points[road.points.length - 1];
+      buses.push({
+        road: road, dir: dir, lane: dir > 0 ? road.width * 0.22 : -road.width * 0.22,
+        s: (i * 0.211 + 0.35) % 1, speed: 6.5 + (i % 3) * 0.8,
+        roadLength: Math.hypot(b0.x - a0.x, b0.y - a0.y),
+      });
+    }
+    scene.add(busMesh);
+    scene.add(busBandMesh);
+
+    // 斑马线
+    const zebraGeo = new THREE.BoxGeometry(0.7, 0.02, 27);
+    const zebraMat = new THREE.MeshStandardMaterial({ color: '#e8ecef', roughness: 0.9 });
+    const zebra = new THREE.InstancedMesh(zebraGeo, zebraMat, 14);
+    const zebraDummy = new THREE.Object3D();
+    let zebraIndex = 0;
+    [-1200, -250].forEach((ix) => {
+      for (let i = 0; i < 7; i++) {
+        zebraDummy.position.set(ix - 10 + i * 1.3, 3.38, 10);
+        zebraDummy.updateMatrix();
+        zebra.setMatrixAt(zebraIndex++, zebraDummy.matrix);
+      }
+    });
+    zebra.receiveShadow = true;
+    scene.add(zebra);
+
+    // 信号灯：红/黄/绿循环
+    const tlPoleGeo = new THREE.CylinderGeometry(0.16, 0.2, 6.4, 8);
+    const tlPoleMat = new THREE.MeshStandardMaterial({ color: '#3b4249', roughness: 0.6, metalness: 0.4 });
+    const tlHeadGeo = new THREE.BoxGeometry(0.5, 1.3, 0.5);
+    [-1200, -250].forEach((ix, idx) => {
+      const ground = heightAt(ix + 18, -27.6);
+      const group = new THREE.Group();
+      group.position.set(ix + 18, ground, 27.6);
+      group.rotation.y = Math.PI;
+      const pole = new THREE.Mesh(tlPoleGeo, tlPoleMat);
+      pole.position.y = 3.2;
+      pole.castShadow = true;
+      group.add(pole);
+      const head = new THREE.Mesh(tlHeadGeo, tlPoleMat);
+      head.position.y = 6.15;
+      group.add(head);
+      const mats = ['#ff4b3a', '#ffc23a', '#4be07a'].map((c) => new THREE.MeshStandardMaterial({
+        color: c, emissive: new THREE.Color(c), emissiveIntensity: 0.05,
+      }));
+      mats.forEach((mat, i) => {
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), mat);
+        bulb.position.set(0, 6.55 - i * 0.4, 0.28);
+        group.add(bulb);
+      });
+      scene.add(group);
+      trafficLights.push({ mats: mats, offset: idx * 12 });
+    });
 
     carHeadMesh = new THREE.InstancedMesh(
       new THREE.BoxGeometry(0.08, 0.13, 1.5),
@@ -2776,7 +2847,35 @@
         carHeadMesh.material.color.setRGB(1 * f, 0.95 * f, 0.78 * f);
         carTailMesh.material.color.setRGB(1 * f, 0.24 * f, 0.2 * f);
       }
+      if (busMesh) {
+        buses.forEach((bus, i) => {
+          bus.s += (bus.speed * dt * bus.dir) / bus.roadLength;
+          if (bus.s > 1) bus.s -= 1;
+          if (bus.s < 0) bus.s += 1;
+          const a = bus.road.points[0], b = bus.road.points[bus.road.points.length - 1];
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const t = bus.dir > 0 ? bus.s : 1 - bus.s;
+          const px = lerp(a.x, b.x, t), py = lerp(a.y, b.y, t);
+          const nx = -dy / len, ny = dx / len;
+          const x = px + nx * bus.lane, y = py + ny * bus.lane;
+          const el = lerp(a.el, b.el, t);
+          carDummy.position.set(x, el + 0.16, -y);
+          carDummy.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), new THREE.Vector3(dx / len * bus.dir, 0, -dy / len * bus.dir));
+          carDummy.updateMatrix();
+          busMesh.setMatrixAt(i, carDummy.matrix);
+          busBandMesh.setMatrixAt(i, carDummy.matrix);
+        });
+        busMesh.instanceMatrix.needsUpdate = true;
+        busBandMesh.instanceMatrix.needsUpdate = true;
+      }
     }
+
+    trafficLights.forEach((light) => {
+      const cycle = (elapsed + light.offset) % 24;
+      const state = cycle < 10 ? 0 : (cycle < 22 ? 2 : 1);
+      light.mats.forEach((mat, i) => { mat.emissiveIntensity = i === state ? 1.6 : 0.05; });
+    });
 
     // 行人
     if (pedMesh) {
