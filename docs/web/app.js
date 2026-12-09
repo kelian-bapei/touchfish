@@ -47,6 +47,8 @@
   const fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const FS_VERT = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
   const rtOpts = { type: THREE.HalfFloatType, depthBuffer: false };
+  const blackTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+  blackTex.needsUpdate = true;
   let rtScene = null, rtA = null, rtB = null, bloomW = 0, bloomH = 0;
   const bloomScene = new THREE.Scene();
   const bloomQuad = new THREE.Mesh(fsGeo, null);
@@ -54,7 +56,7 @@
   bloomScene.add(bloomQuad);
 
   const brightMat = new THREE.ShaderMaterial({
-    uniforms: { tDiffuse: { value: null }, threshold: { value: 0.88 }, knee: { value: 0.32 } },
+    uniforms: { tDiffuse: { value: null }, threshold: { value: 0.9 }, knee: { value: 0.38 } },
     vertexShader: FS_VERT,
     fragmentShader: [
       'uniform sampler2D tDiffuse; uniform float threshold; uniform float knee; varying vec2 vUv;',
@@ -86,14 +88,13 @@
   });
 
   const compMat = new THREE.ShaderMaterial({
-    uniforms: { tScene: { value: null }, tBloom: { value: null }, strength: { value: 0.85 } },
+    uniforms: { tScene: { value: null }, tBloom: { value: null }, strength: { value: 0.78 } },
     vertexShader: FS_VERT,
     fragmentShader: [
       'uniform sampler2D tScene; uniform sampler2D tBloom; uniform float strength; varying vec2 vUv;',
       'void main(){',
       '  vec3 c = texture2D(tScene, vUv).rgb + texture2D(tBloom, vUv).rgb * strength;',
-      '  c = max(c, 0.0);',
-      '  gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);',
+      '  gl_FragColor = vec4(pow(max(c, 0.0), vec3(1.0 / 2.2)), 1.0);',
       '}',
     ].join('\n'),
     depthTest: false, depthWrite: false, toneMapped: false,
@@ -116,26 +117,30 @@
     renderer.setRenderTarget(rtScene);
     renderer.render(scene, activeCam);
 
-    bloomQuad.material = brightMat;
-    brightMat.uniforms.tDiffuse.value = rtScene.texture;
-    renderer.setRenderTarget(rtA);
-    renderer.render(bloomScene, fsCam);
+    let bloomTex = blackTex;
+    if (bloomEnabled) {
+      bloomQuad.material = brightMat;
+      brightMat.uniforms.tDiffuse.value = rtScene.texture;
+      renderer.setRenderTarget(rtA);
+      renderer.render(bloomScene, fsCam);
 
-    bloomQuad.material = blurMat;
-    blurMat.uniforms.tDiffuse.value = rtA.texture;
-    blurMat.uniforms.dir.value.set(1, 0);
-    blurMat.uniforms.texel.value.set(1 / rtA.width, 1 / rtA.height);
-    renderer.setRenderTarget(rtB);
-    renderer.render(bloomScene, fsCam);
+      bloomQuad.material = blurMat;
+      blurMat.uniforms.tDiffuse.value = rtA.texture;
+      blurMat.uniforms.dir.value.set(1, 0);
+      blurMat.uniforms.texel.value.set(1 / rtA.width, 1 / rtA.height);
+      renderer.setRenderTarget(rtB);
+      renderer.render(bloomScene, fsCam);
 
-    blurMat.uniforms.tDiffuse.value = rtB.texture;
-    blurMat.uniforms.dir.value.set(0, 1);
-    renderer.setRenderTarget(rtA);
-    renderer.render(bloomScene, fsCam);
+      blurMat.uniforms.tDiffuse.value = rtB.texture;
+      blurMat.uniforms.dir.value.set(0, 1);
+      renderer.setRenderTarget(rtA);
+      renderer.render(bloomScene, fsCam);
+      bloomTex = rtA.texture;
+    }
 
     bloomQuad.material = compMat;
     compMat.uniforms.tScene.value = rtScene.texture;
-    compMat.uniforms.tBloom.value = rtA.texture;
+    compMat.uniforms.tBloom.value = bloomTex;
     renderer.setRenderTarget(null);
     renderer.render(bloomScene, fsCam);
   }
@@ -187,7 +192,7 @@
         '  float sd = max(dot(dir, sunDir), 0.0);',
         '  col += sunColor * pow(sd, 900.0) * 3.2;',
         '  col += sunColor * pow(sd, 10.0) * 0.14;',
-        '  gl_FragColor = vec4(pow(max(col, 0.0), vec3(0.4545)), 1.0);',
+        '  gl_FragColor = vec4(max(col, 0.0), 1.0);',
         '}',
       ].join('\n'),
     })
@@ -871,6 +876,14 @@
     }
     scene.add(group);
     lamps.push({ group: group, head: head, glow: glow, pool: pool, base: base, on: true, brightness: 0.8, y: y, x: x });
+  }
+
+  // 近景点光池：只照亮相机最近的几盏路灯，避免全城实时光源
+  const lampLights = [];
+  for (let i = 0; i < 3; i++) {
+    const light = new THREE.PointLight(0xffcf9a, 0, 260, 2);
+    scene.add(light);
+    lampLights.push(light);
   }
 
   for (let x = -2000; x <= 2000; x += 360) addLamp(x, -30, 3.2);
@@ -1971,6 +1984,22 @@
     }
 
     fillerMaterial.emissiveIntensity = envCur.windows * 1.7;
+
+    // 近处路灯的真实照明：按距离选 3 盏，夜间/黄昏渐亮
+    if (lampLights.length) {
+      const cam = activeCam.position;
+      const near = lamps
+        .map((lamp) => ({ lamp: lamp, d: (lamp.x + 0.7 - cam.x) ** 2 + (-lamp.y - cam.z) ** 2 }))
+        .sort((a, b) => a.d - b.d);
+      for (let i = 0; i < lampLights.length; i++) {
+        const light = lampLights[i];
+        const item = near[i];
+        if (!item || envCur.lamp < 0.04) { light.intensity = 0; continue; }
+        const lamp = item.lamp;
+        light.position.set(lamp.x + 0.7, lamp.base + 9.0, -lamp.y);
+        light.intensity = envCur.lamp * (lamp.on ? lamp.brightness : 0) * 180;
+      }
+    }
     waterMaterial.normalMap.offset.x -= dt * 0.010 * waterState.flow;
     waterMaterial.normalMap.offset.y += dt * 0.003;
     if (envDirty) refreshEnvironment();
@@ -2000,8 +2029,8 @@
       m.gem.rotation.y += dt * 0.9;
     });
 
-    if (bloomEnabled) renderBloom();
-    else { renderer.info.reset(); renderer.render(scene, activeCam); }
+    compMat.uniforms.strength.value = 0.78 * (1 - envCur.stars * 0.42);
+    renderBloom();
     if (hudOn && !hudPrimed) { hudPrimed = true; updateHud(0.6); }
 
     if (!hideLoading) {
