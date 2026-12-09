@@ -383,10 +383,12 @@
     blob(72, 120, 74, 0.85); blob(150, 88, 62, 0.8); blob(122, 152, 66, 0.7);
     blob(204, 140, 48, 0.6); blob(36, 182, 44, 0.5); blob(100, 52, 40, 0.5);
   });
-  const cloudSpriteMat = new THREE.SpriteMaterial({ map: cloudTexture, transparent: true, opacity: 0, depthWrite: false, fog: false });
+  const cloudPlaneGeo = new THREE.PlaneGeometry(1, 1);
   const clouds = [];
   for (let i = 0; i < 9; i++) {
-    const sp = new THREE.Sprite(cloudSpriteMat.clone());
+    const sp = new THREE.Mesh(cloudPlaneGeo, new THREE.MeshBasicMaterial({
+      map: cloudTexture, transparent: true, opacity: 0, depthWrite: false, fog: false, toneMapped: false, side: THREE.DoubleSide,
+    }));
     sp.position.set(-2900 + i * 720, 2400 + (i % 3) * 820, -2900 + (i % 4) * 1500);
     const sc = 3200 + (i % 4) * 1100;
     sp.scale.set(sc, sc * 0.40, 1);
@@ -3760,6 +3762,7 @@
     mists.forEach((sp, i) => { sp.material.opacity = mistBase * (0.7 + 0.3 * Math.sin(elapsed * 0.25 + i)); });
     const cloudBase = state.weather === 'cloudy' ? 0.55 : (state.weather === 'drizzle' ? 0.36 : (state.weather === 'mist' ? 0.18 : 0.38));
     clouds.forEach((sp) => {
+      sp.lookAt(activeCam.position);
       sp.position.x += sp.userData.vx * dt * 6;
       if (sp.position.x > 2950) sp.position.x = -2950;
       sp.material.opacity = cloudBase * clamp(envCur.sun * 1.6, 0, 1);
@@ -3862,7 +3865,7 @@
   // 首帧前同步烘焙环境贴图并给云层初值，保证无头/首屏即有玻璃与水面反射、云可见
   refreshEnvironment();
   const _cloudBase = state.weather === 'cloudy' ? 0.55 : (state.weather === 'drizzle' ? 0.36 : (state.weather === 'mist' ? 0.18 : 0.38));
-  clouds.forEach((sp) => { sp.material.opacity = _cloudBase * clamp(envCur.sun * 1.6, 0, 1); });
+  clouds.forEach((sp) => { sp.lookAt(activeCam.position); sp.material.opacity = _cloudBase * clamp(envCur.sun * 1.6, 0, 1); });
   if (params.has('time') || params.has('weather') || params.has('flood') || params.has('hour')) {
     envCur.sunI = envTgt.sunI; envCur.hemi = envTgt.hemi;
     envCur.fogNear = envTgt.fogNear; envCur.fogFar = envTgt.fogFar;
