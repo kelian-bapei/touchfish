@@ -801,7 +801,7 @@
 
   // ---------------------------------------------------------------- 道路与桥
   const roadMaterial = new THREE.MeshStandardMaterial({ color: '#3a3f45', roughness: 0.95, metalness: 0.02 });
-  const bridgeMaterial = new THREE.MeshStandardMaterial({ color: '#5b5148', roughness: 0.85, metalness: 0.05 });
+  const bridgeMaterial = new THREE.MeshStandardMaterial({ color: '#464b50', roughness: 0.92, metalness: 0.03 });
   const railMaterial = new THREE.MeshStandardMaterial({ color: '#b9c1c7', roughness: 0.5, metalness: 0.4 });
 
   function segmentBox(a, b, width, thickness, material, lift) {
@@ -848,7 +848,7 @@
     }
   });
 
-  // 桥墩
+  // 桥墩（保留中部两根，承托斜拉塔）
   const pierMaterial = new THREE.MeshStandardMaterial({ color: '#9aa0a2', roughness: 0.9 });
   [-60, -110, -160].forEach((y) => {
     const pier = new THREE.Mesh(new THREE.CylinderGeometry(5, 6.5, 19, 12), pierMaterial);
@@ -858,6 +858,118 @@
     roadsGroup.add(pier);
   });
 
+  // 斜拉桥：双塔、双索面、桥面人行道、护栏立柱、桥灯
+  const bridgeConcrete = new THREE.MeshStandardMaterial({ color: '#c8cbc6', roughness: 0.93, metalness: 0.02 });
+  const cableMat = new THREE.MeshStandardMaterial({ color: '#e2e6e9', roughness: 0.34, metalness: 0.65 });
+  const bridgeGroup = new THREE.Group();
+  const DECK_Y = 16.0;
+  const BRIDGE_Z0 = -30, BRIDGE_Z1 = 250;
+  const TOWER_TOP = DECK_Y + 54;
+  const pylonZs = [60, 160];
+  const cableAnchors = [];
+
+  pylonZs.forEach((pz) => {
+    const base = new THREE.Mesh(new THREE.BoxGeometry(17, 21, 10), bridgeConcrete);
+    base.position.set(-250, DECK_Y - 10.5, pz);
+    base.castShadow = true;
+    base.receiveShadow = true;
+    bridgeGroup.add(base);
+
+    [-1, 1].forEach((sx) => {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(2.6, TOWER_TOP - DECK_Y, 2.8), bridgeConcrete);
+      leg.position.set(-250 + sx * 9.4, (DECK_Y + TOWER_TOP) / 2, pz);
+      leg.castShadow = true;
+      leg.receiveShadow = true;
+      bridgeGroup.add(leg);
+    });
+
+    [TOWER_TOP - 2.5, DECK_Y + 28].forEach((cy) => {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(21.4, 2.2, 3.0), bridgeConcrete);
+      beam.position.set(-250, cy, pz);
+      beam.castShadow = true;
+      bridgeGroup.add(beam);
+    });
+
+    [-1, 1].forEach((sz) => {
+      for (let i = 1; i <= 9; i++) {
+        const zA = pz + sz * (12 + i * 9);
+        if (zA < BRIDGE_Z0 + 8 || zA > BRIDGE_Z1 - 8) continue;
+        [-1, 1].forEach((sx) => {
+          cableAnchors.push({
+            from: new THREE.Vector3(-250 + sx * 9.4, TOWER_TOP - 1 - i * 0.9, pz),
+            to: new THREE.Vector3(-250 + sx * 11.6, DECK_Y + 1.3, zA),
+          });
+        });
+      }
+    });
+  });
+
+  const cableGeo = new THREE.CylinderGeometry(0.16, 0.16, 1, 6);
+  const cableMesh = new THREE.InstancedMesh(cableGeo, cableMat, cableAnchors.length);
+  const cableDummy = new THREE.Object3D();
+  cableAnchors.forEach((anchor, i) => {
+    const dir = new THREE.Vector3().subVectors(anchor.to, anchor.from);
+    const len = dir.length();
+    cableDummy.position.copy(anchor.from).addScaledVector(dir, 0.5);
+    cableDummy.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+    cableDummy.scale.set(1, len, 1);
+    cableDummy.updateMatrix();
+    cableMesh.setMatrixAt(i, cableDummy.matrix);
+  });
+  cableMesh.castShadow = false;
+  bridgeGroup.add(cableMesh);
+
+  // 桥面边梁（侧向轮廓）
+  [-1, 1].forEach((sx) => {
+    const girder = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.6, BRIDGE_Z1 - BRIDGE_Z0), bridgeConcrete);
+    girder.position.set(-250 + sx * 13.0, DECK_Y - 0.55, (BRIDGE_Z0 + BRIDGE_Z1) / 2);
+    girder.castShadow = true;
+    bridgeGroup.add(girder);
+  });
+
+  // 桥面人行道与护栏立柱
+  [-1, 1].forEach((sx) => {
+    const walk = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.36, BRIDGE_Z1 - BRIDGE_Z0), bridgeConcrete);
+    walk.position.set(-250 + sx * 11.5, DECK_Y + 0.34, (BRIDGE_Z0 + BRIDGE_Z1) / 2);
+    walk.castShadow = true;
+    walk.receiveShadow = true;
+    bridgeGroup.add(walk);
+
+    const postGeo = new THREE.BoxGeometry(0.13, 1.15, 0.13);
+    const posts = new THREE.InstancedMesh(postGeo, railMaterial, 70);
+    const pd = new THREE.Object3D();
+    for (let i = 0; i < 70; i++) {
+      pd.position.set(-250 + sx * 12.9, DECK_Y + 0.92, BRIDGE_Z0 + 2 + i * 4);
+      pd.updateMatrix();
+      posts.setMatrixAt(i, pd.matrix);
+    }
+    bridgeGroup.add(posts);
+  });
+
+  // 桥灯（沿桥面两侧交错）
+  const poleMat = new THREE.MeshStandardMaterial({ color: '#4a5158', roughness: 0.6, metalness: 0.4 });
+  const bridgeLampMat = new THREE.MeshStandardMaterial({ color: '#2c3238', emissive: '#ffcf94', emissiveIntensity: 0.15, roughness: 0.4 });
+  const bridgeLampZ = [10, 45, 80, 115, 150, 185, 220, 245];
+  bridgeLampZ.forEach((bz, idx) => {
+    const side = idx % 2 === 0 ? -1 : 1;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 7.2, 8), poleMat);
+    pole.position.set(-250 + side * 12.4, DECK_Y + 3.9, bz);
+    pole.castShadow = true;
+    bridgeGroup.add(pole);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.18, 0.5), bridgeLampMat);
+    head.position.set(-250 + side * 11.9, DECK_Y + 7.55, bz);
+    bridgeGroup.add(head);
+  });
+
+  // 塔顶航空障碍灯
+  const aviationMat = new THREE.MeshStandardMaterial({ color: '#3a1414', emissive: '#ff3b30', emissiveIntensity: 0.6 });
+  pylonZs.forEach((pz) => {
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.9, 10, 8), aviationMat);
+    lamp.position.set(-250, TOWER_TOP + 1.4, pz);
+    bridgeGroup.add(lamp);
+  });
+
+  scene.add(bridgeGroup);
   scene.add(roadsGroup);
 
   // 车道虚线（单个 InstancedMesh）
@@ -3493,6 +3605,8 @@
     }
 
     treeSway.value += dt;
+    aviationMat.emissiveIntensity = 0.35 + 0.35 * (0.5 + 0.5 * Math.sin(elapsed * 1.6));
+    bridgeLampMat.emissiveIntensity = 0.12 + envCur.lamp * 2.2;
     mists.forEach((sp) => { sp.position.x += dt * 3.5; if (sp.position.x > 2250) sp.position.x = -2250; });
     const mistBase = state.weather === 'mist' ? 0.07 : (state.weather === 'drizzle' ? 0.05 : 0.03);
     mists.forEach((sp, i) => { sp.material.opacity = mistBase * (0.7 + 0.3 * Math.sin(elapsed * 0.25 + i)); });
