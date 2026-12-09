@@ -332,6 +332,27 @@
   }
   const windowTexture = makeWindowTexture();
 
+  // 白天可见的立面：窗洞 + 楼板线，用 map 与建筑色相乘
+  function makeFacadeTexture() {
+    return canvasTexture(128, 256, (g, w, h) => {
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, w, h);
+      const cols = 4, rows = 8;
+      const cw = w / cols, rh = h / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          g.fillStyle = '#aeb6be';
+          g.fillRect(c * cw + 4, r * rh + 6, cw - 8, rh - 12);
+          g.fillStyle = 'rgba(255,255,255,0.28)';
+          g.fillRect(c * cw + 4, r * rh + 6, (cw - 8) * 0.45, rh - 12);
+        }
+        g.fillStyle = '#939aa2';
+        g.fillRect(0, r * rh, w, 2);
+      }
+    });
+  }
+  const facadeTexture = makeFacadeTexture();
+
   function makeWaterNormalTexture() {
     const size = 256;
     const height = new Float32Array(size * size);
@@ -421,6 +442,16 @@
     return best;
   }
 
+  function fbm(x, z) {
+    let amp = 0.5, freq = 1, sum = 0;
+    for (let o = 0; o < 4; o++) {
+      sum += amp * vnoise(x * freq, z * freq);
+      freq *= 2.07;
+      amp *= 0.5;
+    }
+    return sum;
+  }
+
   function mountainHeight(x, y) {
     const north = smoothstep(1150, 1420, y);
     const south = 1 - smoothstep(-1440, -1150, y);
@@ -440,13 +471,21 @@
     if (riverMask > 0) h = h + (BED - h) * riverMask;
     h = Math.max(h, mountainHeight(x, y));
 
+    let cityMask = 0;
     for (const zone of CITY.zones) {
       if (zone.type !== 'Plateau') continue;
       const m = smoothstep(zone.minX - 70, zone.minX, x) *
         (1 - smoothstep(zone.maxX, zone.maxX + 70, x)) *
         smoothstep(zone.minY - 70, zone.minY, y) *
         (1 - smoothstep(zone.maxY, zone.maxY + 70, y));
-      if (m > 0) h = lerp(h, zone.el, m);
+      if (m > 0) {
+        h = lerp(h, zone.el, m);
+        cityMask = Math.max(cityMask, m);
+      }
+    }
+    if (cityMask < 0.999) {
+      const detail = (fbm(x * 0.017 + 11.3, y * 0.017 + 4.7) - 0.5) * 5.4;
+      h += detail * (1 - cityMask) * (1 - riverMask);
     }
 
     const road = roadInfoAt(x, y);
@@ -459,10 +498,12 @@
     const positions = new Float32Array(nx * nx * 3);
     const colors = new Float32Array(nx * nx * 3);
     const indices = new Uint32Array(SEG * SEG * 6);
-    const grass = new THREE.Color('#74905c');
-    const high = new THREE.Color('#66765d');
+    const grass = new THREE.Color('#6f8a55');
+    const meadow = new THREE.Color('#8d9a66');
+    const high = new THREE.Color('#5c6a52');
     const bed = new THREE.Color('#3e4a38');
-    const rockColor = new THREE.Color('#6e6a60');
+    const sand = new THREE.Color('#b9ac8d');
+    const rockColor = new THREE.Color('#6b665c');
     const col = new THREE.Color();
 
     for (let iz = 0; iz < nx; iz++) {
@@ -475,16 +516,20 @@
         positions[index * 3 + 1] = h;
         positions[index * 3 + 2] = z;
 
-        if (h < 0.6) col.copy(bed);
-        else {
-          col.copy(grass).lerp(high, clamp((h - 40) / 130, 0, 1) * 0.85);
-          const sx = heightAt(x + 8, -z) - heightAt(x - 8, -z);
-          const sz = heightAt(x, -z + 8) - heightAt(x, -z - 8);
-          const slope = Math.hypot(sx, sz) / 16;
-          const rock = clamp((slope - 0.32) / 0.55, 0, 1);
-          if (rock > 0) col.lerp(rockColor, rock * 0.75);
+        const sx = heightAt(x + 8, -z) - heightAt(x - 8, -z);
+        const sz = heightAt(x, -z + 8) - heightAt(x, -z - 8);
+        const slope = Math.hypot(sx, sz) / 16;
+        if (h < 0.35) col.copy(bed);
+        else if (h < 1.4 && Math.abs(-z) > 30 && Math.abs(-z) < 260) {
+          col.copy(sand).lerp(grass, clamp((h - 0.4) / 1.0, 0, 1));
+        } else {
+          const patch = clamp((vnoise(x * 0.0042 + 3.1, z * 0.0042 + 7.7) - 0.34) * 2.4, 0, 1);
+          col.copy(grass).lerp(meadow, patch * 0.65);
+          col.lerp(high, clamp((h - 45) / 140, 0, 1) * 0.8);
+          const rock = clamp((slope - 0.30) / 0.5, 0, 1);
+          if (rock > 0) col.lerp(rockColor, rock * 0.85);
         }
-        const tint = 0.9 + 0.16 * vnoise(x * 0.013, z * 0.013);
+        const tint = 0.9 + 0.18 * vnoise(x * 0.013, z * 0.013);
         colors[index * 3] = col.r * tint;
         colors[index * 3 + 1] = col.g * tint;
         colors[index * 3 + 2] = col.b * tint;
@@ -765,8 +810,12 @@
     winTex.repeat.set(Math.max(1.4, building.sx / 13), Math.max(1.4, building.h / 26));
     winTex.colorSpace = THREE.SRGBColorSpace;
 
+    const faceTex = facadeTexture.clone();
+    faceTex.needsUpdate = true;
+    faceTex.wrapS = faceTex.wrapT = THREE.RepeatWrapping;
+    faceTex.repeat.copy(winTex.repeat);
     const wall = new THREE.MeshStandardMaterial({
-      color: color, roughness: 0.78, metalness: 0.04,
+      color: color, map: faceTex, roughness: 0.78, metalness: 0.04,
       emissive: new THREE.Color('#ffd39a'), emissiveMap: winTex, emissiveIntensity: 0,
     });
     const roof = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.70), roughness: 0.9 });
@@ -787,6 +836,42 @@
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(unitBox), edgeMaterial);
     mesh.add(edges);
     mesh.userData.edges = edges;
+
+    // 裙房、屋顶女儿墙与设备
+    const podiumH = building.type === 'Tower' ? 6.5 : 3.4;
+    const podium = new THREE.Mesh(unitBox, new THREE.MeshStandardMaterial({
+      color: new THREE.Color(color).multiplyScalar(0.9), roughness: 0.84,
+    }));
+    podium.scale.set(building.sx * 1.16, podiumH, building.sy * 1.16);
+    podium.position.y = podiumH / 2;
+    podium.castShadow = true;
+    podium.receiveShadow = true;
+    podium.userData.pick = mesh.userData.pick;
+    group.add(podium);
+
+    const trimMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.72), roughness: 0.9 });
+    const t = 0.7, ph = 0.95;
+    [[0, building.sy / 2 + t / 2, building.sx + t * 2, t],
+      [0, -building.sy / 2 - t / 2, building.sx + t * 2, t],
+      [building.sx / 2 + t / 2, 0, t, building.sy + t * 2],
+      [-building.sx / 2 - t / 2, 0, t, building.sy + t * 2]].forEach(([px, pz, w, d]) => {
+      const parapet = new THREE.Mesh(unitBox, trimMat);
+      parapet.scale.set(w, ph, d);
+      parapet.position.set(px, building.h + ph / 2, pz);
+      parapet.castShadow = true;
+      group.add(parapet);
+    });
+
+    if (building.type !== 'Tower') {
+      const unitMat = new THREE.MeshStandardMaterial({ color: '#b7bdc1', roughness: 0.82 });
+      for (let k = 0; k < 2; k++) {
+        const unit = new THREE.Mesh(unitBox, unitMat);
+        unit.scale.set(building.sx * (0.2 + 0.06 * k), 2.1 + k * 0.7, building.sy * (0.16 + 0.05 * k));
+        unit.position.set(building.sx * (k === 0 ? -0.2 : 0.22), building.h + 1.05 + k * 0.5, building.sy * (k === 0 ? 0.18 : -0.2));
+        unit.castShadow = true;
+        group.add(unit);
+      }
+    }
 
     // 塔楼冠部机房 + 航空障碍灯（挂在未缩放的 group 上，避免继承建筑缩放）
     if (building.type === 'Tower') {
@@ -811,7 +896,7 @@
 
     buildingMeshes.push(mesh);
     buildings.push({
-      data: building, mesh: mesh, wall: wall, index: index,
+      data: building, mesh: mesh, podium: podium, wall: wall, index: index,
       delay: index * 0.07, windows: 0,
     });
   });
@@ -821,10 +906,14 @@
   const fillerTex = windowTexture.clone();
   fillerTex.needsUpdate = true;
   fillerTex.wrapS = fillerTex.wrapT = THREE.RepeatWrapping;
-  fillerTex.repeat.set(5, 11);
+  fillerTex.repeat.set(3, 6);
   fillerTex.colorSpace = THREE.SRGBColorSpace;
+  const fillerFace = facadeTexture.clone();
+  fillerFace.needsUpdate = true;
+  fillerFace.wrapS = fillerFace.wrapT = THREE.RepeatWrapping;
+  fillerFace.repeat.set(3, 6);
   const fillerMaterial = new THREE.MeshStandardMaterial({
-    color: '#c9ced1', roughness: 0.9, metalness: 0.02,
+    color: '#c9ced1', map: fillerFace, roughness: 0.9, metalness: 0.02,
     emissive: new THREE.Color('#ffdca8'), emissiveMap: fillerTex, emissiveIntensity: 0,
   });
   const FILLER_RULES = {
@@ -875,6 +964,17 @@
   fillerMesh.castShadow = true;
   fillerMesh.receiveShadow = true;
   scene.add(fillerMesh);
+
+  const capMesh = new THREE.InstancedMesh(unitBox, new THREE.MeshStandardMaterial({ color: '#b9bec2', roughness: 0.92 }), fillerList.length);
+  fillerList.forEach((f, i) => {
+    fillerDummy.position.set(f.x, f.el + f.h + 0.45, -f.y);
+    fillerDummy.rotation.set(0, f.rot, 0);
+    fillerDummy.scale.set(f.sx * 1.03, 0.9, f.sy * 1.03);
+    fillerDummy.updateMatrix();
+    capMesh.setMatrixAt(i, fillerDummy.matrix);
+  });
+  capMesh.castShadow = true;
+  scene.add(capMesh);
 
   // ---------------------------------------------------------------- 路灯
   const poleMaterial = new THREE.MeshStandardMaterial({ color: '#4a5158', roughness: 0.6, metalness: 0.4 });
@@ -942,53 +1042,129 @@
 
   // ---------------------------------------------------------------- 树
   function buildTrees() {
-    const trunkGeo = new THREE.CylinderGeometry(0.32, 0.5, 4.2, 5);
-    const crownGeo = new THREE.ConeGeometry(3.4, 9.5, 7);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#4d4034', roughness: 1 });
-    const crownMat = new THREE.MeshStandardMaterial({ color: '#57734a', roughness: 1 });
+    let seed = 7;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    function mergeColored(parts) {
+      const pos = [], nor = [], col = [];
+      const color = new THREE.Color();
+      parts.forEach((part) => {
+        const g = part.geo.toNonIndexed();
+        g.applyMatrix4(part.matrix);
+        const p = g.getAttribute('position');
+        const n = g.getAttribute('normal');
+        color.set(part.color);
+        for (let i = 0; i < p.count; i++) {
+          pos.push(p.getX(i), p.getY(i), p.getZ(i));
+          nor.push(n.getX(i), n.getY(i), n.getZ(i));
+          col.push(color.r, color.g, color.b);
+        }
+        g.dispose();
+        part.geo.dispose();
+      });
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      return geo;
+    }
+    const T = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z);
+    const coniferGeo = mergeColored([
+      { geo: new THREE.CylinderGeometry(0.24, 0.38, 2.4, 6), matrix: T(0, 1.2, 0), color: '#4b3d31' },
+      { geo: new THREE.ConeGeometry(2.9, 3.6, 8), matrix: T(0, 2.7, 0), color: '#4f6b45' },
+      { geo: new THREE.ConeGeometry(2.15, 3.1, 8), matrix: T(0, 4.4, 0), color: '#46613e' },
+      { geo: new THREE.ConeGeometry(1.35, 2.5, 8), matrix: T(0, 6.0, 0), color: '#547350' },
+    ]);
+    const broadleafGeo = mergeColored([
+      { geo: new THREE.CylinderGeometry(0.3, 0.48, 2.9, 6), matrix: T(0, 1.45, 0), color: '#5a4634' },
+      { geo: new THREE.IcosahedronGeometry(2.5, 0), matrix: T(0, 4.3, 0), color: '#5f7a4a' },
+      { geo: new THREE.IcosahedronGeometry(1.7, 0), matrix: T(1.1, 3.5, 0.5), color: '#557045' },
+      { geo: new THREE.IcosahedronGeometry(1.5, 0), matrix: T(-1.0, 3.8, -0.5), color: '#647f4e' },
+    ]);
 
     const spots = [];
-    const pushRandom = (zone, count) => {
+    const addSpot = (zone, count, species) => {
       for (let i = 0; i < count; i++) {
-        const x = lerp(zone.minX + 40, zone.maxX - 40, Math.random());
-        const y = lerp(zone.minY + 40, zone.maxY - 40, Math.random());
+        const x = lerp(zone.minX + 40, zone.maxX - 40, rnd());
+        const y = lerp(zone.minY + 40, zone.maxY - 40, rnd());
         if (roadInfoAt(x, y)) continue;
-        if (CITY.buildings.some((b) => Math.abs(b.x - x) < b.sx / 2 + 6 && Math.abs(b.y - y) < b.sy / 2 + 6)) continue;
-        spots.push({ x: x, y: y, s: 0.8 + Math.random() * 0.7 });
+        if (CITY.buildings.some((b) => Math.abs(b.x - x) < b.sx / 2 + 8 && Math.abs(b.y - y) < b.sy / 2 + 8)) continue;
+        if (zone.type === 'Mountain' && vnoise(x * 0.0055 + 2.3, y * 0.0055 + 9.1) < 0.42) continue;
+        spots.push({ x: x, y: y, s: 0.72 + rnd() * 0.6, rot: rnd() * 6.28, species: species });
       }
     };
     CITY.zones.forEach((zone) => {
-      if (zone.type === 'Mountain') pushRandom(zone, 110);
-      else if (zone.id === 'C') pushRandom(zone, 190);
-      else if (zone.id === 'A' || zone.id === 'D') pushRandom(zone, 45);
+      if (zone.type === 'Mountain') addSpot(zone, 950, 'conifer');
+      else if (zone.id === 'C') {
+        addSpot(zone, 80, 'conifer');
+        addSpot(zone, 170, 'broad');
+      } else if (zone.id === 'A' || zone.id === 'D') addSpot(zone, 40, 'conifer');
     });
-    // 河岸带
-    for (let i = 0; i < 160; i++) {
-      const x = lerp(-2100, 2100, Math.random());
-      const y = Math.random() < 0.5 ? lerp(-46, -22, Math.random()) : lerp(-238, -214, Math.random());
+    for (let i = 0; i < 220; i++) {
+      const x = lerp(-2100, 2100, rnd());
+      const y = rnd() < 0.5 ? lerp(-52, -20, rnd()) : lerp(-244, -212, rnd());
       if (roadInfoAt(x, y)) continue;
-      spots.push({ x: x, y: y, s: 0.7 + Math.random() * 0.5 });
+      spots.push({ x: x, y: y, s: 0.7 + rnd() * 0.5, rot: rnd() * 6.28, species: 'broad' });
     }
 
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, spots.length);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, spots.length);
-    const dummy = new THREE.Object3D();
-    spots.forEach((spot, i) => {
-      const h = heightAt(spot.x, spot.y);
-      dummy.position.set(spot.x, h + 2.1 * spot.s, -spot.y);
-      dummy.scale.setScalar(spot.s);
-      dummy.rotation.set(0, Math.random() * 6.28, 0);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-      dummy.position.y = h + (4.2 + 4.75) * spot.s * 0.9;
-      dummy.updateMatrix();
-      crowns.setMatrixAt(i, dummy.matrix);
-    });
-    trunks.castShadow = crowns.castShadow = true;
-    trunks.receiveShadow = crowns.receiveShadow = true;
-    scene.add(trunks, crowns);
+    const plant = (geo, list) => {
+      const mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }), list.length);
+      const dummy = new THREE.Object3D();
+      const tint = new THREE.Color();
+      list.forEach((spot, i) => {
+        const h = heightAt(spot.x, spot.y);
+        dummy.position.set(spot.x, h, -spot.y);
+        dummy.rotation.set(0, spot.rot, 0);
+        dummy.scale.setScalar(spot.s);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        tint.setRGB(0.82 + rnd() * 0.3, 0.86 + rnd() * 0.24, 0.8 + rnd() * 0.3);
+        mesh.setColorAt(i, tint);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    };
+    plant(coniferGeo, spots.filter((spot) => spot.species === 'conifer'));
+    plant(broadleafGeo, spots.filter((spot) => spot.species === 'broad'));
   }
   buildTrees();
+
+  // 山坡散石，补足地形的近景细节
+  function buildRocks() {
+    let seed = 21;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const list = [];
+    for (let i = 0; i < 150; i++) {
+      const x = lerp(-2100, 2100, rnd());
+      const y = rnd() < 0.5 ? lerp(1170, 1580, rnd()) : lerp(-1600, -1170, rnd());
+      list.push({ x: x, y: y, s: 1.3 + rnd() * 3.2, rot: rnd() * 6.28 });
+    }
+    const mesh = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(1, 0),
+      new THREE.MeshStandardMaterial({ color: '#7d776b', roughness: 1 }),
+      list.length
+    );
+    const dummy = new THREE.Object3D();
+    list.forEach((r, i) => {
+      dummy.position.set(r.x, heightAt(r.x, r.y) - r.s * 0.2, -r.y);
+      dummy.rotation.set(r.rot * 0.2, r.rot, r.rot * 0.13);
+      dummy.scale.set(r.s, r.s * 0.68, r.s);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    });
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+  }
+  buildRocks();
 
   // ---------------------------------------------------------------- 车流
   const cars = [];
@@ -1511,7 +1687,7 @@
 
   function pickables() {
     const list = [];
-    buildings.forEach((b) => list.push(b.mesh));
+    buildings.forEach((b) => { list.push(b.mesh); if (b.podium) list.push(b.podium); });
     lamps.forEach((lamp) => {
       if (lamp.group.userData.node) {
         lamp.group.traverse((child) => {
