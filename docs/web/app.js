@@ -845,6 +845,31 @@
     return mesh;
   });
 
+  // 河谷薄雾：低透明度大 sprite 沿河漂移
+  const mistCanvas = document.createElement('canvas');
+  mistCanvas.width = 256;
+  mistCanvas.height = 128;
+  const mistCtx = mistCanvas.getContext('2d');
+  const mistGrad = mistCtx.createRadialGradient(128, 64, 4, 128, 64, 126);
+  mistGrad.addColorStop(0, 'rgba(235,244,250,0.55)');
+  mistGrad.addColorStop(0.55, 'rgba(228,240,248,0.22)');
+  mistGrad.addColorStop(1, 'rgba(220,236,246,0)');
+  mistCtx.fillStyle = mistGrad;
+  mistCtx.fillRect(0, 0, 256, 128);
+  const mistTex = new THREE.CanvasTexture(mistCanvas);
+  mistTex.colorSpace = THREE.SRGBColorSpace;
+  const mists = [];
+  for (let i = 0; i < 5; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: mistTex, transparent: true, opacity: 0.10, depthWrite: false, color: 0xe4f2fa,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.scale.set(340, 90, 1);
+    sp.position.set(lerp(-2100, 2100, Math.random()), 2.5 + Math.random() * 4, 58 + Math.random() * 104);
+    scene.add(sp);
+    mists.push(sp);
+  }
+
   // ---------------------------------------------------------------- 硬质驳岸
   const stoneCanvas = document.createElement('canvas');
   stoneCanvas.width = 256;
@@ -2122,7 +2147,7 @@
     clear: { sun: 1.0, hemi: 1.0, fogNear: 1.0, fogFar: 1.0, rain: 0, sky: '#cfe4f2', sunAz: 0 },
     cloudy: { sun: 0.55, hemi: 0.9, fogNear: 0.75, fogFar: 0.8, rain: 0, sky: '#c3cdd6', sunAz: 0 },
     drizzle: { sun: 0.42, hemi: 0.8, fogNear: 0.6, fogFar: 0.7, rain: 1, sky: '#b5c3cc', sunAz: 0 },
-    mist: { sun: 0.5, hemi: 0.85, fogNear: 0.16, fogFar: 0.42, rain: 0, sky: '#dfe6e6', sunAz: 0 },
+    mist: { sun: 0.5, hemi: 0.85, fogNear: 0.30, fogFar: 0.58, rain: 0, sky: '#dfe6e6', sunAz: 0 },
   };
 
   const state = {
@@ -3005,7 +3030,19 @@
     // 车流
     if (state.traffic) {
       cars.forEach((car, i) => {
-        car.s += (car.speed * dt * car.dir) / car.roadLength;
+        let hold = false;
+        const signalIdx = car.road.id === 'R3' ? 0 : car.road.id === 'R4' ? 1 : -1;
+        if (signalIdx >= 0) {
+          const a0 = car.road.points[0], b0 = car.road.points[car.road.points.length - 1];
+          const t0 = car.dir > 0 ? car.s : 1 - car.s;
+          const py0 = lerp(a0.y, b0.y, t0);
+          const cycle = (elapsed + signalIdx * 12) % 24;
+          const red = cycle < 10 || cycle >= 22;
+          const goingY = (b0.y - a0.y) * car.dir;
+          const toCross = -10 - py0;
+          hold = red && Math.abs(toCross) < 18 && goingY * toCross > 0;
+        }
+        if (!hold) car.s += (car.speed * dt * car.dir) / car.roadLength;
         if (car.s > 1) car.s -= 1;
         if (car.s < 0) car.s += 1;
         const a = car.road.points[0], b = car.road.points[car.road.points.length - 1];
@@ -3049,7 +3086,19 @@
       }
       if (busMesh) {
         buses.forEach((bus, i) => {
-          bus.s += (bus.speed * dt * bus.dir) / bus.roadLength;
+          let hold = false;
+          const signalIdx = bus.road.id === 'R3' ? 0 : bus.road.id === 'R4' ? 1 : -1;
+          if (signalIdx >= 0) {
+            const a0 = bus.road.points[0], b0 = bus.road.points[bus.road.points.length - 1];
+            const t0 = bus.dir > 0 ? bus.s : 1 - bus.s;
+            const py0 = lerp(a0.y, b0.y, t0);
+            const cycle = (elapsed + signalIdx * 12) % 24;
+            const red = cycle < 10 || cycle >= 22;
+            const goingY = (b0.y - a0.y) * bus.dir;
+            const toCross = -10 - py0;
+            hold = red && Math.abs(toCross) < 18 && goingY * toCross > 0;
+          }
+          if (!hold) bus.s += (bus.speed * dt * bus.dir) / bus.roadLength;
           if (bus.s > 1) bus.s -= 1;
           if (bus.s < 0) bus.s += 1;
           const a = bus.road.points[0], b = bus.road.points[bus.road.points.length - 1];
@@ -3116,6 +3165,9 @@
     }
 
     treeSway.value += dt;
+    mists.forEach((sp) => { sp.position.x += dt * 3.5; if (sp.position.x > 2250) sp.position.x = -2250; });
+    const mistBase = state.weather === 'mist' ? 0.07 : (state.weather === 'drizzle' ? 0.05 : 0.03);
+    mists.forEach((sp, i) => { sp.material.opacity = mistBase * (0.7 + 0.3 * Math.sin(elapsed * 0.25 + i)); });
     if (facadeFrames) facadeFrames.visible = activeCam.position.distanceTo(new THREE.Vector3(-1500, 0, -560)) < 2200;
 
 
