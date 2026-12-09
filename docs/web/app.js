@@ -705,6 +705,33 @@
   scene.add(water);
   const waterState = { level: 0.04, target: 0.04, spread: 1, targetSpread: 1, flow: 0.8, targetFlow: 0.8, color: new THREE.Color('#2e5f7a'), targetColor: new THREE.Color('#2e5f7a') };
 
+  // 岸边泡沫：两条随水位移动的细带，避免水面与岸线生硬相接
+  const foamCanvas = document.createElement('canvas');
+  foamCanvas.width = 256; foamCanvas.height = 32;
+  const foamCtx = foamCanvas.getContext('2d');
+  foamCtx.clearRect(0, 0, 256, 32);
+  foamCtx.fillStyle = 'rgba(228, 242, 248, 0.10)';
+  foamCtx.fillRect(0, 0, 256, 32);
+  for (let i = 0; i < 170; i++) {
+    const x = Math.random() * 256, y = 4 + Math.random() * 24;
+    const w = 6 + Math.random() * 26, h = 0.6 + Math.random() * 1.8;
+    foamCtx.fillStyle = 'rgba(235, 246, 250, ' + (0.18 + Math.random() * 0.5).toFixed(2) + ')';
+    foamCtx.fillRect(x, y, w, h);
+  }
+  const foamTex = new THREE.CanvasTexture(foamCanvas);
+  foamTex.wrapS = foamTex.wrapT = THREE.RepeatWrapping;
+  foamTex.repeat.set(30, 1);
+  foamTex.colorSpace = THREE.SRGBColorSpace;
+  const foamMat = new THREE.MeshBasicMaterial({ map: foamTex, transparent: true, depthWrite: false, opacity: 0.42, color: 0xe8f4f8 });
+  const foamGeo = new THREE.PlaneGeometry(4200, 5.5);
+  const foams = [52, 168].map((z) => {
+    const mesh = new THREE.Mesh(foamGeo, foamMat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(0, 0.1, z);
+    scene.add(mesh);
+    return mesh;
+  });
+
   // ---------------------------------------------------------------- 建筑
   const BUILDING_COLORS = {
     Tower: '#efe9dc', Office: '#dbe3ea', DataCenter: '#c8ced4', Exhibition: '#f0e2c4',
@@ -713,6 +740,21 @@
   const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x2f3a44, transparent: true, opacity: 0.35 });
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
   const buildingMeshes = [];
+  // 楼底接触阴影（伪 AO）：一张径向渐变贴片，补足方向光阴影缺失的暗部
+  const contactCanvas = document.createElement('canvas');
+  contactCanvas.width = 128; contactCanvas.height = 128;
+  const contactCtx = contactCanvas.getContext('2d');
+  const contactGrad = contactCtx.createRadialGradient(64, 64, 8, 64, 64, 62);
+  contactGrad.addColorStop(0, 'rgba(0, 0, 0, 0.62)');
+  contactGrad.addColorStop(0.62, 'rgba(0, 0, 0, 0.32)');
+  contactGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  contactCtx.fillStyle = contactGrad;
+  contactCtx.fillRect(0, 0, 128, 128);
+  const contactTex = new THREE.CanvasTexture(contactCanvas);
+  contactTex.colorSpace = THREE.SRGBColorSpace;
+  const contactMat = new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false, opacity: 0.55 });
+  const contactGeo = new THREE.PlaneGeometry(1, 1);
+
   const buildings = [];
 
   CITY.buildings.forEach((building, index) => {
@@ -760,6 +802,12 @@
       group.add(beacon);
       mesh.userData.beacon = beacon;
     }
+
+    const contact = new THREE.Mesh(contactGeo, contactMat);
+    contact.rotation.x = -Math.PI / 2;
+    contact.position.y = 0.09;
+    contact.scale.set(building.sx * 1.9, building.sy * 1.9, 1);
+    group.add(contact);
 
     buildingMeshes.push(mesh);
     buildings.push({
@@ -2000,6 +2048,8 @@
         light.intensity = envCur.lamp * (lamp.on ? lamp.brightness : 0) * 180;
       }
     }
+    foams.forEach((mesh) => { mesh.position.y = waterState.level + 0.06; });
+    foamTex.offset.x -= dt * 0.02 * waterState.flow;
     waterMaterial.normalMap.offset.x -= dt * 0.010 * waterState.flow;
     waterMaterial.normalMap.offset.y += dt * 0.003;
     if (envDirty) refreshEnvironment();
