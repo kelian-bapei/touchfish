@@ -10,6 +10,8 @@
 | 白天（默认视角） | 夜晚 | 汛期 + 夜晚 |
 |---|---|---|
 | ![](screenshots/day.png) | ![](screenshots/night.png) | ![](screenshots/flood-night.png) |
+| 园区近景 | 夜间窗光 | |
+| ![](screenshots/detail-campus.png) | ![](screenshots/detail-night.png) | |
 
 | 悬停/选中反馈（面板锚定） | Bloom 夜景 |
 |---|---|
