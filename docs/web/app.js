@@ -341,13 +341,19 @@
       const cw = w / cols, rh = h / rows;
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
-          g.fillStyle = '#aeb6be';
-          g.fillRect(c * cw + 4, r * rh + 6, cw - 8, rh - 12);
-          g.fillStyle = 'rgba(255,255,255,0.28)';
-          g.fillRect(c * cw + 4, r * rh + 6, (cw - 8) * 0.45, rh - 12);
+          g.fillStyle = '#9aa3ab';
+          g.fillRect(c * cw + 5, r * rh + 7, cw - 10, rh - 14);
+          g.fillStyle = '#c9d1d7';
+          g.fillRect(c * cw + 5, r * rh + 7, cw - 10, 3);
+          g.fillStyle = 'rgba(255,255,255,0.16)';
+          g.fillRect(c * cw + 5, r * rh + 7, 3, rh - 14);
         }
-        g.fillStyle = '#939aa2';
-        g.fillRect(0, r * rh, w, 2);
+        g.fillStyle = '#8b939a';
+        g.fillRect(0, r * rh, w, 3);
+      }
+      for (let c = 0; c <= cols; c++) {
+        g.fillStyle = '#787f86';
+        g.fillRect(c * cw - 1, 0, 2, h);
       }
     });
   }
@@ -801,6 +807,7 @@
   const contactGeo = new THREE.PlaneGeometry(1, 1);
 
   const buildings = [];
+  const signMat = new THREE.MeshBasicMaterial({ color: '#ffcf87' });
   const detailEntrances = [];
   const detailStorefronts = [];
   const detailSolar = [];
@@ -851,6 +858,13 @@
     podium.receiveShadow = true;
     podium.userData.pick = mesh.userData.pick;
     group.add(podium);
+
+    if (building.type === 'Retail' || building.type === 'Civic') {
+      const sign = new THREE.Mesh(unitBox, signMat);
+      sign.scale.set(building.sx * 0.55, 1.1, 0.35);
+      sign.position.set(0, 5.4, building.sy / 2 + 0.45);
+      group.add(sign);
+    }
 
     const trimMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.72), roughness: 0.9 });
     const t = 0.7, ph = 0.95;
@@ -931,9 +945,52 @@
   buildDetails(detailEntrances, 6.5, 4.0, 3.0, 2.0, 1.5,
     new THREE.MeshStandardMaterial({ color: '#2c343c', roughness: 0.35, metalness: 0.35 }),
     (b) => Math.min(b.sx * 0.3, 7.5));
-  buildDetails(detailStorefronts, 0, 3.0, 0.5, 1.6, 0.3,
-    new THREE.MeshStandardMaterial({ color: '#33414c', roughness: 0.28, metalness: 0.45 }),
-    (b) => b.sx * 0.82);
+  const storefrontMat = new THREE.MeshStandardMaterial({
+    color: '#33414c', roughness: 0.28, metalness: 0.45,
+    emissive: new THREE.Color('#ffd9a0'), emissiveIntensity: 0,
+  });
+  buildDetails(detailStorefronts, 0, 3.0, 0.5, 1.6, 0.3, storefrontMat, (b) => b.sx * 0.82);
+  // 幕墙竖梃（塔楼与研发楼）
+  const finMat = new THREE.MeshStandardMaterial({ color: '#c5cbd0', roughness: 0.55, metalness: 0.35 });
+  const finList = [];
+  CITY.buildings.forEach((b) => {
+    if (b.type !== 'Tower' && b.type !== 'Office') return;
+    const step = 6;
+    for (let x = -b.sx / 2 + step; x < b.sx / 2; x += step) {
+      finList.push([b, x, b.sy / 2 + 0.25]);
+      finList.push([b, x, -b.sy / 2 - 0.25]);
+    }
+    for (let z = -b.sy / 2 + step; z < b.sy / 2; z += step) {
+      finList.push([b, b.sx / 2 + 0.25, z]);
+      finList.push([b, -b.sx / 2 - 0.25, z]);
+    }
+  });
+  if (finList.length) {
+    const fins = new THREE.InstancedMesh(unitBox, finMat, finList.length);
+    finList.forEach(([b, lx, lz], i) => {
+      fins.setMatrixAt(i, detailTransform(b, lx, b.h / 2, lz, 0.45, b.h, 0.45));
+    });
+    fins.castShadow = true;
+    scene.add(fins);
+  }
+
+  // 住宅阳台
+  const balconyMat = new THREE.MeshStandardMaterial({ color: '#d9d2c6', roughness: 0.9 });
+  const balconyList = [];
+  CITY.buildings.forEach((b) => {
+    if (b.type !== 'Residential') return;
+    const floors = Math.floor(b.h / 3.1);
+    for (let f = 2; f < floors; f += 2) balconyList.push({ b, y: f * 3.1 });
+  });
+  if (balconyList.length) {
+    const balconies = new THREE.InstancedMesh(unitBox, balconyMat, balconyList.length);
+    balconyList.forEach((item, i) => {
+      balconies.setMatrixAt(i, detailTransform(item.b, 0, item.y, item.b.sy / 2 + 1.0, item.b.sx * 0.72, 0.26, 2.0));
+    });
+    balconies.castShadow = true;
+    scene.add(balconies);
+  }
+
   if (detailSolar.length) {
     const panels = [];
     detailSolar.forEach((b) => { panels.push(b, b, b); });
@@ -2531,6 +2588,7 @@
     }
 
     fillerMaterial.emissiveIntensity = envCur.windows * 1.7;
+    storefrontMat.emissiveIntensity = envCur.windows * 1.1;
 
     // 近处路灯的真实照明：按距离选 3 盏，夜间/黄昏渐亮
     if (lampLights.length) {
