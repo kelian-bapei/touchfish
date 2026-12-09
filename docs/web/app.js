@@ -801,6 +801,9 @@
   const contactGeo = new THREE.PlaneGeometry(1, 1);
 
   const buildings = [];
+  const detailEntrances = [];
+  const detailStorefronts = [];
+  const detailSolar = [];
 
   CITY.buildings.forEach((building, index) => {
     const color = BUILDING_COLORS[building.type] || '#d8d4cc';
@@ -815,7 +818,7 @@
     faceTex.wrapS = faceTex.wrapT = THREE.RepeatWrapping;
     faceTex.repeat.copy(winTex.repeat);
     const wall = new THREE.MeshStandardMaterial({
-      color: color, map: faceTex, roughness: 0.78, metalness: 0.04,
+      color: color, map: faceTex, bumpMap: faceTex, bumpScale: 0.5, roughness: 0.78, metalness: 0.04,
       emissive: new THREE.Color('#ffd39a'), emissiveMap: winTex, emissiveIntensity: 0,
     });
     const roof = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.70), roughness: 0.9 });
@@ -894,12 +897,56 @@
     contact.scale.set(building.sx * 1.9, building.sy * 1.9, 1);
     group.add(contact);
 
+    detailEntrances.push(building);
+    detailStorefronts.push(building);
+    if (building.type === 'Residential') detailSolar.push(building);
+
     buildingMeshes.push(mesh);
     buildings.push({
       data: building, mesh: mesh, podium: podium, wall: wall, index: index,
       delay: index * 0.07, windows: 0,
     });
   });
+
+  // 建筑近地细节：入口雨棚、首层玻璃带、屋顶光伏
+  function detailTransform(building, lx, ly, lz, sx, sy, sz) {
+    const c = Math.cos(building.yaw * DEG), sn = Math.sin(building.yaw * DEG);
+    const dummy = new THREE.Object3D();
+    dummy.position.set(building.x + lx * c + lz * sn, building.baseEL + ly, -building.y - lx * sn + lz * c);
+    dummy.rotation.set(0, building.yaw * DEG, 0);
+    dummy.scale.set(sx, sy, sz);
+    dummy.updateMatrix();
+    return dummy.matrix;
+  }
+  function buildDetails(list, sx, sy, sz, ly, lzExtra, material, colorFn) {
+    if (!list.length) return;
+    const mesh = new THREE.InstancedMesh(unitBox, material, list.length);
+    list.forEach((b, i) => {
+      const w = colorFn ? colorFn(b, sx) : sx;
+      mesh.setMatrixAt(i, detailTransform(b, 0, ly, b.sy / 2 + lzExtra, w, sy, sz));
+    });
+    mesh.castShadow = true;
+    scene.add(mesh);
+  }
+  buildDetails(detailEntrances, 6.5, 4.0, 3.0, 2.0, 1.5,
+    new THREE.MeshStandardMaterial({ color: '#2c343c', roughness: 0.35, metalness: 0.35 }),
+    (b) => Math.min(b.sx * 0.3, 7.5));
+  buildDetails(detailStorefronts, 0, 3.0, 0.5, 1.6, 0.3,
+    new THREE.MeshStandardMaterial({ color: '#33414c', roughness: 0.28, metalness: 0.45 }),
+    (b) => b.sx * 0.82);
+  if (detailSolar.length) {
+    const panels = [];
+    detailSolar.forEach((b) => { panels.push(b, b, b); });
+    const mesh = new THREE.InstancedMesh(unitBox, new THREE.MeshStandardMaterial({ color: '#1f3550', roughness: 0.42, metalness: 0.5 }), panels.length);
+    let k = 0;
+    detailSolar.forEach((b) => {
+      [-0.24, 0, 0.24].forEach((off) => {
+        mesh.setMatrixAt(k++, detailTransform(b, b.sx * off, b.h + 0.75, b.sy * 0.05, b.sx * 0.2, 0.12, b.sy * 0.32));
+      });
+    });
+    mesh.castShadow = true;
+    scene.add(mesh);
+  }
 
   // ---------------------------------------------------------------- 填充体块
   // 只补城市肌理：不可交互、不可拾取，避开命名建筑与道路。
@@ -913,7 +960,7 @@
   fillerFace.wrapS = fillerFace.wrapT = THREE.RepeatWrapping;
   fillerFace.repeat.set(3, 6);
   const fillerMaterial = new THREE.MeshStandardMaterial({
-    color: '#c9ced1', map: fillerFace, roughness: 0.9, metalness: 0.02,
+    color: '#c9ced1', map: fillerFace, bumpMap: fillerFace, bumpScale: 0.35, roughness: 0.9, metalness: 0.02,
     emissive: new THREE.Color('#ffdca8'), emissiveMap: fillerTex, emissiveIntensity: 0,
   });
   const FILLER_RULES = {
@@ -1165,6 +1212,77 @@
     scene.add(mesh);
   }
   buildRocks();
+
+  // 山间步道与灌木
+  function buildTrails() {
+    const mat = new THREE.MeshStandardMaterial({ color: '#b3a483', roughness: 1, polygonOffset: true, polygonOffsetFactor: -1 });
+    const trails = [
+      [[-950, 1170], [-560, 1240], [-120, 1205], [340, 1290], [820, 1235]],
+      [[-720, -1180], [-320, -1250], [180, -1190], [690, -1245]],
+    ];
+    trails.forEach((pts) => {
+      const positions = [], indices = [];
+      const half = 2.4;
+      pts.forEach((p, i) => {
+        const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(pts.length - 1, i + 1)];
+        const dx = next[0] - prev[0], dy = next[1] - prev[1];
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len * half, ny = dx / len * half;
+        const h = heightAt(p[0], p[1]) + 0.12;
+        positions.push(p[0] + nx, h, -(p[1] + ny), p[0] - nx, h, -(p[1] - ny));
+        if (i < pts.length - 1) {
+          const a = i * 2;
+          indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+        }
+      });
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    });
+  }
+  buildTrails();
+
+  function buildShrubs() {
+    let seed = 33;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const list = [];
+    const park = CITY.zones.find((z) => z.id === 'C');
+    for (let i = 0; i < 420; i++) {
+      let x, y;
+      if (i % 3 === 0) {
+        x = lerp(park.minX + 30, park.maxX - 30, rnd());
+        y = lerp(park.minY + 30, park.maxY - 30, rnd());
+      } else {
+        x = lerp(-2100, 2100, rnd());
+        y = rnd() < 0.5 ? lerp(-60, -18, rnd()) : lerp(-250, -205, rnd());
+      }
+      if (roadInfoAt(x, y)) continue;
+      list.push({ x: x, y: y, s: 0.8 + rnd() * 1.3, rot: rnd() * 6.28 });
+    }
+    const mesh = new THREE.InstancedMesh(
+      new THREE.IcosahedronGeometry(1, 0),
+      new THREE.MeshStandardMaterial({ color: '#5c7448', roughness: 1 }),
+      list.length
+    );
+    const dummy = new THREE.Object3D();
+    list.forEach((b, i) => {
+      dummy.position.set(b.x, heightAt(b.x, b.y) + b.s * 0.35, -b.y);
+      dummy.rotation.set(0, b.rot, 0);
+      dummy.scale.set(b.s, b.s * 0.7, b.s);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    });
+    mesh.castShadow = true;
+    scene.add(mesh);
+  }
+  buildShrubs();
 
   // ---------------------------------------------------------------- 车流
   const cars = [];
