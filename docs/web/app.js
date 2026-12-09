@@ -1123,6 +1123,48 @@
   }
   const carMesh = buildCars();
 
+  // ---------------------------------------------------------------- 行人
+  const peds = [];
+  let pedMesh = null;
+  let pedHeadMesh = null;
+  function buildPedestrians(count = 120) {
+    const palette = ['#c9d4dc', '#8d6e63', '#4a6b8a', '#b05a5a', '#d8c9a3', '#5c6a5c'];
+    pedMesh = new THREE.InstancedMesh(
+      new THREE.CapsuleGeometry(0.2, 0.82, 3, 8),
+      new THREE.MeshStandardMaterial({ roughness: 0.78 }),
+      count
+    );
+    pedHeadMesh = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.16, 10, 8),
+      new THREE.MeshStandardMaterial({ color: '#e6d2bd', roughness: 0.85 }),
+      count
+    );
+    const usable = CITY.roads.filter((r) => r.id !== 'B1');
+    for (let i = 0; i < count; i++) {
+      const road = usable[i % usable.length];
+      const a = road.points[0], b = road.points[road.points.length - 1];
+      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const side = i % 2 === 0 ? 1 : -1;
+      peds.push({
+        road: road,
+        a: a,
+        b: b,
+        len: len,
+        lane: side * (road.width * 0.5 + 2.6),
+        dir: side,
+        s: (i * 0.0871 + 0.11) % 1,
+        speed: 0.85 + (i % 5) * 0.22,
+        phase: i * 1.7,
+      });
+      pedMesh.setColorAt(i, new THREE.Color(palette[i % palette.length]));
+    }
+    pedMesh.instanceColor.needsUpdate = true;
+    pedMesh.castShadow = true;
+    scene.add(pedMesh);
+    scene.add(pedHeadMesh);
+  }
+  buildPedestrians();
+
   // ---------------------------------------------------------------- 锚点
   const markerMaterial = new THREE.MeshStandardMaterial({
     color: '#ffcf80', emissive: new THREE.Color('#ffb347'), emissiveIntensity: 1.1, roughness: 0.35,
@@ -2082,6 +2124,8 @@
   const carDummy = new THREE.Object3D();
   const carShadowDummy = new THREE.Object3D();
   const carLightDummy = new THREE.Object3D();
+  const pedDummy = new THREE.Object3D();
+  const pedHeadDummy = new THREE.Object3D();
   const qTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
   let elapsed = 0;
   let hideLoading = false;
@@ -2152,6 +2196,34 @@
         carHeadMesh.material.color.setRGB(1 * f, 0.95 * f, 0.78 * f);
         carTailMesh.material.color.setRGB(1 * f, 0.24 * f, 0.2 * f);
       }
+    }
+
+    // 行人
+    if (pedMesh) {
+      const pick = new THREE.Vector3(1, 0, 0);
+      peds.forEach((ped, i) => {
+        ped.s += (ped.speed * dt * ped.dir) / ped.len;
+        if (ped.s > 1) ped.s -= 1;
+        if (ped.s < 0) ped.s += 1;
+        const t = ped.dir > 0 ? ped.s : 1 - ped.s;
+        const dx = ped.b.x - ped.a.x, dy = ped.b.y - ped.a.y;
+        const nx = -dy / ped.len, ny = dx / ped.len;
+        const x = lerp(ped.a.x, ped.b.x, t) + nx * ped.lane;
+        const y = lerp(ped.a.y, ped.b.y, t) + ny * ped.lane;
+        const el = lerp(ped.a.el, ped.b.el, t);
+        const bob = Math.sin(elapsed * 5.2 + ped.phase) * 0.035;
+        pedDummy.position.set(x, el + 0.62 + bob, -y);
+        const heading = new THREE.Vector3((dx / ped.len) * ped.dir, 0, (-dy / ped.len) * ped.dir);
+        pedDummy.quaternion.setFromUnitVectors(pick, heading);
+        pedDummy.updateMatrix();
+        pedMesh.setMatrixAt(i, pedDummy.matrix);
+        pedHeadDummy.position.set(x, el + 1.34 + bob, -y);
+        pedHeadDummy.quaternion.copy(pedDummy.quaternion);
+        pedHeadDummy.updateMatrix();
+        pedHeadMesh.setMatrixAt(i, pedHeadDummy.matrix);
+      });
+      pedMesh.instanceMatrix.needsUpdate = true;
+      pedHeadMesh.instanceMatrix.needsUpdate = true;
     }
 
     // 雨
