@@ -88,27 +88,96 @@
   });
 
   const compMat = new THREE.ShaderMaterial({
-    uniforms: { tScene: { value: null }, tBloom: { value: null }, strength: { value: 0.78 } },
+    uniforms: { tScene: { value: null }, tBloom: { value: null }, tAO: { value: null }, strength: { value: 0.78 } },
     vertexShader: FS_VERT,
     fragmentShader: [
-      'uniform sampler2D tScene; uniform sampler2D tBloom; uniform float strength; varying vec2 vUv;',
+      'uniform sampler2D tScene; uniform sampler2D tBloom; uniform sampler2D tAO; uniform float strength; varying vec2 vUv;',
       'void main(){',
-      '  vec3 c = texture2D(tScene, vUv).rgb + texture2D(tBloom, vUv).rgb * strength;',
+      '  float ao = texture2D(tAO, vUv).r;',
+      '  vec3 c = texture2D(tScene, vUv).rgb * mix(0.72, 1.0, ao);',
+      '  c += texture2D(tBloom, vUv).rgb * strength;',
       '  gl_FragColor = vec4(pow(max(c, 0.0), vec3(1.0 / 2.2)), 1.0);',
       '}',
     ].join('\n'),
     depthTest: false, depthWrite: false, toneMapped: false,
   });
 
+  const whiteTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  whiteTex.needsUpdate = true;
+
+  const SSAO_KERNEL = [];
+  (function buildKernel() {
+    let seed = 7;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let i = 0; i < 12; i++) {
+      const v = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd());
+      v.normalize();
+      const scale = 0.1 + (i / 12) * 0.9;
+      SSAO_KERNEL.push(v.clone().multiplyScalar(scale));
+    }
+  })();
+
+  const ssaoMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tDepth: { value: null },
+      uProj: { value: new THREE.Matrix4() },
+      uProjInv: { value: new THREE.Matrix4() },
+      uKernel: { value: SSAO_KERNEL },
+      uRadius: { value: 5.5 },
+    },
+    vertexShader: FS_VERT,
+    fragmentShader: [
+      'uniform sampler2D tDepth; uniform mat4 uProj; uniform mat4 uProjInv;',
+      'uniform vec3 uKernel[12]; uniform float uRadius; varying vec2 vUv;',
+      'float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }',
+      'void main(){',
+      '  float d = texture2D(tDepth, vUv).x;',
+      '  if (d >= 0.99999) { gl_FragColor = vec4(1.0); return; }',
+      '  vec4 clip = vec4(vUv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);',
+      '  vec4 vp = uProjInv * clip;',
+      '  vec3 P = vp.xyz / vp.w;',
+      '  vec3 N = normalize(cross(dFdx(P), dFdy(P)));',
+      '  if (dot(N, -P) < 0.0) N = -N;',
+      '  float ang = hash(vUv) * 6.28318;',
+      '  vec3 rnd = vec3(cos(ang), sin(ang), 0.0);',
+      '  vec3 T = normalize(rnd - N * dot(rnd, N));',
+      '  vec3 B = cross(N, T);',
+      '  mat3 TBN = mat3(T, B, N);',
+      '  float occ = 0.0;',
+      '  for (int i = 0; i < 12; i++) {',
+      '    vec3 s = TBN * uKernel[i];',
+      '    vec3 SP = P + s * uRadius;',
+      '    vec4 sc = uProj * vec4(SP, 1.0);',
+      '    vec2 suv = sc.xy / sc.w * 0.5 + 0.5;',
+      '    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;',
+      '    float sd = texture2D(tDepth, suv).x;',
+      '    vec4 sc2 = vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);',
+      '    vec4 sp2 = uProjInv * sc2;',
+      '    float sampledZ = (sp2.xyz / sp2.w).z;',
+      '    float bias = 0.03 + 0.0015 * abs(P.z);',
+      '    if (sampledZ > SP.z + bias) occ += 1.0;',
+      '  }',
+      '  float ao = 1.0 - occ / 12.0 * 1.35;',
+      '  gl_FragColor = vec4(clamp(ao, 0.0, 1.0), 0.0, 0.0, 1.0);',
+      '}',
+    ].join('\n'),
+    depthTest: false, depthWrite: false, toneMapped: false,
+    extensions: { derivatives: true },
+  });
+
+  let rtAO = null, rtAO2 = null;
+
   function resizeBloom() {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     if (size.x === bloomW && size.y === bloomH) return;
     bloomW = size.x; bloomH = size.y;
-    [rtScene, rtA, rtB].forEach((rt) => { if (rt) rt.dispose(); });
+    [rtScene, rtA, rtB, rtAO, rtAO2].forEach((rt) => { if (rt) rt.dispose(); });
     rtScene = new THREE.WebGLRenderTarget(bloomW, bloomH, { type: THREE.HalfFloatType, samples: 4 });
     const hw = Math.max(1, bloomW >> 1), hh = Math.max(1, bloomH >> 1);
     rtA = new THREE.WebGLRenderTarget(hw, hh, rtOpts);
     rtB = new THREE.WebGLRenderTarget(hw, hh, rtOpts);
+    rtAO = new THREE.WebGLRenderTarget(hw, hh, { type: THREE.HalfFloatType, depthBuffer: false });
+    rtAO2 = new THREE.WebGLRenderTarget(hw, hh, { type: THREE.HalfFloatType, depthBuffer: false });
   }
 
   function renderBloom() {
@@ -138,9 +207,34 @@
       bloomTex = rtA.texture;
     }
 
+    let aoTex = whiteTex;
+    if (ssaoEnabled && rtScene.depthTexture) {
+      bloomQuad.material = ssaoMat;
+      ssaoMat.uniforms.tDepth.value = rtScene.depthTexture;
+      ssaoMat.uniforms.uProj.value.copy(activeCam.projectionMatrix);
+      ssaoMat.uniforms.uProjInv.value.copy(activeCam.projectionMatrixInverse);
+      ssaoMat.uniforms.uRadius.value = mode === 'ortho' ? 3.0 : 5.5;
+      renderer.setRenderTarget(rtAO);
+      renderer.render(bloomScene, fsCam);
+
+      bloomQuad.material = blurMat;
+      blurMat.uniforms.tDiffuse.value = rtAO.texture;
+      blurMat.uniforms.dir.value.set(1, 0);
+      blurMat.uniforms.texel.value.set(1 / rtAO.width, 1 / rtAO.height);
+      renderer.setRenderTarget(rtAO2);
+      renderer.render(bloomScene, fsCam);
+
+      blurMat.uniforms.tDiffuse.value = rtAO2.texture;
+      blurMat.uniforms.dir.value.set(0, 1);
+      renderer.setRenderTarget(rtAO);
+      renderer.render(bloomScene, fsCam);
+      aoTex = rtAO.texture;
+    }
+
     bloomQuad.material = compMat;
     compMat.uniforms.tScene.value = rtScene.texture;
     compMat.uniforms.tBloom.value = bloomTex;
+    compMat.uniforms.tAO.value = aoTex;
     renderer.setRenderTarget(null);
     renderer.render(bloomScene, fsCam);
   }
@@ -1564,6 +1658,82 @@
   const pathMesh = new THREE.Mesh(buildPathGeometry(pathSpecs, 0.12, 0), pathMat);
   pathMesh.receiveShadow = true;
   scene.add(pathMesh);
+
+  // 主干道人行道与路缘石
+  (function buildSidewalks() {
+    const walks = [];
+    const curbs = [];
+    const crossX = [-1200, -250];
+    CITY.roads.forEach((road) => {
+      if (road.id === 'B1') return;
+      const pts = road.points;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        const ux = dx / len, uy = dy / len;
+        const nx = -uy, ny = ux;
+        const step = 10;
+        for (let d = 0; d < len - 1; d += step) {
+          const cx = a.x + dx * (d / len), cy = a.y + dy * (d / len);
+          if ((road.id === 'R1' || road.id === 'R2') && crossX.some((x) => Math.abs(cx - x) < 18)) continue;
+          if ((road.id === 'R3' || road.id === 'R4') && Math.abs(cy + 10) < 18) continue;
+          const segLen = Math.min(step, len - d) + 0.35;
+          const ang = Math.atan2(dy, dx);
+          [-1, 1].forEach((side) => {
+            const offCurb = road.width / 2 + 0.3;
+            const offWalk = road.width / 2 + 1.7;
+            const cxp = cx + nx * offCurb * side, cyp = cy + ny * offCurb * side;
+            const wxp = cx + nx * offWalk * side, wyp = cy + ny * offWalk * side;
+            curbs.push({ x: cxp, y: heightAt(cxp, cyp) + 0.16, z: -cyp, rot: ang, len: segLen });
+            walks.push({ x: wxp, y: heightAt(wxp, wyp) + 0.10, z: -wyp, rot: ang, len: segLen });
+          });
+        }
+      }
+    });
+    const unit = new THREE.BoxGeometry(1, 1, 1);
+    const pavingTex = canvasTexture(128, 128, (g, w, h) => {
+      g.fillStyle = '#b2b4ac';
+      g.fillRect(0, 0, w, h);
+      for (let i = 0; i < 900; i++) {
+        const v = 150 + Math.floor(Math.random() * 40);
+        g.fillStyle = 'rgba(' + v + ',' + v + ',' + (v - 4) + ',0.35)';
+        g.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+      }
+      g.strokeStyle = 'rgba(90,92,88,0.55)';
+      g.lineWidth = 2;
+      for (let i = 0; i <= 4; i++) {
+        g.beginPath(); g.moveTo(i * w / 4, 0); g.lineTo(i * w / 4, h); g.stroke();
+        g.beginPath(); g.moveTo(0, i * h / 4); g.lineTo(w, i * h / 4); g.stroke();
+      }
+    });
+    pavingTex.wrapS = THREE.RepeatWrapping;
+    pavingTex.wrapT = THREE.RepeatWrapping;
+    pavingTex.repeat.set(3, 2);
+    const walkMat = new THREE.MeshStandardMaterial({ color: '#c2c4bb', map: pavingTex, bumpMap: pavingTex, bumpScale: 0.08, roughness: 0.96, metalness: 0 });
+    const curbMat = new THREE.MeshStandardMaterial({ color: '#8f938c', roughness: 0.95, metalness: 0 });
+    const walkMesh = new THREE.InstancedMesh(unit, walkMat, walks.length);
+    const curbMesh = new THREE.InstancedMesh(unit, curbMat, curbs.length);
+    const dummy = new THREE.Object3D();
+    walks.forEach((w, i) => {
+      dummy.position.set(w.x, w.y, w.z);
+      dummy.rotation.set(0, w.rot, 0);
+      dummy.scale.set(w.len, 0.2, 2.4);
+      dummy.updateMatrix();
+      walkMesh.setMatrixAt(i, dummy.matrix);
+    });
+    curbs.forEach((c, i) => {
+      dummy.position.set(c.x, c.y, c.z);
+      dummy.rotation.set(0, c.rot, 0);
+      dummy.scale.set(c.len, 0.32, 0.42);
+      dummy.updateMatrix();
+      curbMesh.setMatrixAt(i, dummy.matrix);
+    });
+    walkMesh.receiveShadow = true;
+    curbMesh.castShadow = true;
+    scene.add(curbMesh);
+    scene.add(walkMesh);
+  })();
 
   // ---------------------------------------------------------------- 路灯
   const poleMaterial = new THREE.MeshStandardMaterial({ color: '#4a5158', roughness: 0.6, metalness: 0.4 });
@@ -3397,6 +3567,7 @@
 
   const params = new URLSearchParams(window.location.search);
   const bloomEnabled = params.get('bloom') !== '0';
+  const ssaoEnabled = false;
   if (TIMES[params.get('time')]) setTime(params.get('time'));
   if (params.has('hour')) setHour(parseFloat(params.get('hour')));
   if (WEATHERS[params.get('weather')]) setWeather(params.get('weather'));
